@@ -95,6 +95,24 @@ func staleHead(head string) *Problem {
 	return problem(409, "Conflict", "the branch has new commits since this was loaded; reload and look again", "conflict", "stale-head", "head", head)
 }
 
+// settledPull reads a pull request. Forgejo reports mergeable false while it is still
+// checking after a push, so an open one that isn't mergeable is read again for up to
+// wait before that is taken as a conflict.
+func (s *Service) settledPull(ctx context.Context, slug string, number int, wait time.Duration) (*forgejo.Pull, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		pr, err := s.FJ.Pull(ctx, s.Cfg.Org, slug, int64(number))
+		if err != nil || pr.Mergeable || pr.State != "open" || time.Now().After(deadline) {
+			return pr, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 // Gates
 
 // Gate is one condition for acceptance, in the order accept checks them.
@@ -868,7 +886,7 @@ func (s *Service) Accept(ctx context.Context, who *auth.Who, slug string, number
 	if err != nil {
 		return nil, err
 	}
-	pr, err := s.FJ.Pull(ctx, s.Cfg.Org, slug, int64(number))
+	pr, err := s.settledPull(ctx, slug, number, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}

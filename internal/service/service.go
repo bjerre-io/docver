@@ -819,7 +819,7 @@ func (s *Service) GetChange(ctx context.Context, slug string, number int) (*Chan
 		return nil, err
 	}
 	d.Policy = &p
-	pr, err := s.FJ.Pull(ctx, s.Cfg.Org, slug, int64(number))
+	pr, err := s.settledPull(ctx, slug, number, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}
