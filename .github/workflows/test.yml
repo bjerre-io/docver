@@ -1,0 +1,31 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: PostgreSQL for the tests (initdb/postgres in PATH)
+        run: |
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-19
+          echo /usr/lib/postgresql/19/bin >> "$GITHUB_PATH"
+      - name: Forgejo for the tests (forgejo in PATH)
+        env:
+          FORGEJO_VERSION: "17.0.3"
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/forgejo" "https://codeberg.org/forgejo/forgejo/releases/download/v$FORGEJO_VERSION/forgejo-$FORGEJO_VERSION-linux-amd64"
+          curl -fsSL "https://codeberg.org/forgejo/forgejo/releases/download/v$FORGEJO_VERSION/forgejo-$FORGEJO_VERSION-linux-amd64.sha256" \
+            | awk -v f="$RUNNER_TEMP/bin/forgejo" '{print $1"  "f}' | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/forgejo"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: go vet ./...
+      - run: test -z "$(gofmt -l .)"
+      - run: go test -count=1 ./...

@@ -1,0 +1,410 @@
+// Package api is docver's JSON API (api.bjerre.io/docver/api/v1), for the web app
+// docver-web. JSON in and out; errors as application/problem+json (RFC 9457) with
+// gate, conflict or create members; ETag on reads; Idempotency-Key on POSTs.
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bjerre-io/docver/internal/auth"
+	"github.com/bjerre-io/docver/internal/service"
+	"github.com/jackc/pgx/v5"
+)
+
+type API struct {
+	S   *service.Service
+	Log *slog.Logger
+}
+
+// Handler serves the routes below the prefix (strip it first): /v1/...
+func (a *API) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /v1/sets", a.listSets)
+	m.HandleFunc("POST /v1/sets", a.idempotent(a.createSet))
+	m.HandleFunc("GET /v1/sets/{set}", a.getSet)
+	m.HandleFunc("PATCH /v1/sets/{set}", a.patchSet)
+	m.HandleFunc("GET /v1/lookup", a.lookup)
+	m.HandleFunc("GET /v1/sets/{set}/timeline", a.timeline)
+	m.HandleFunc("GET /v1/sets/{set}/branches", a.branches)
+	m.HandleFunc("GET /v1/sets/{set}/tree", a.tree)
+	m.HandleFunc("GET /v1/sets/{set}/files/{path...}", a.file)
+	m.HandleFunc("GET /v1/sets/{set}/history", a.history)
+	m.HandleFunc("GET /v1/sets/{set}/compare/{spec...}", a.compare)
+	m.HandleFunc("GET /v1/sets/{set}/changes", a.changes)
+	m.HandleFunc("GET /v1/sets/{set}/changes/{n}", a.change)
+	m.HandleFunc("GET /v1/changes", a.changesAcross)
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeProblem(w, &service.Problem{Status: 404, Title: "Not found", Detail: "no such route"})
+	})
+	return m
+}
+
+func writeProblem(w http.ResponseWriter, p *service.Problem) {
+	body := map[string]any{"title": p.Title, "status": p.Status, "detail": p.Detail}
+	for k, v := range p.Extra {
+		body[k] = v
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(p.Status)
+	json.NewEncoder(w).Encode(body)
+}
+
+func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var p *service.Problem
+	if errors.As(err, &p) {
+		writeProblem(w, p)
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	writeProblem(w, &service.Problem{Status: 500, Title: "Internal error", Detail: "the request failed; see docver's log"})
+}
+
+// writeJSON sends v with an ETag; a matching If-None-Match gets 304.
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		writeProblem(w, &service.Problem{Status: 500, Title: "Internal error", Detail: err.Error()})
+		return
+	}
+	sum := sha256.Sum256(b)
+	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if r.Method == http.MethodGet && r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(b)
+	w.Write([]byte("\n"))
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return &service.Problem{Status: 400, Title: "Bad request", Detail: "body: " + err.Error()}
+	}
+	return nil
+}
+
+func intParam(r *http.Request, k string) (int, error) {
+	v := r.URL.Query().Get(k)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, &service.Problem{Status: 400, Title: "Bad request", Detail: k + " must be a positive number"}
+	}
+	return n, nil
+}
+
+// recorder captures a response so idempotent POSTs can replay it.
+type recorder struct {
+	http.ResponseWriter
+	status int
+	body   []byte
+}
+
+func (r *recorder) WriteHeader(s int) { r.status = s; r.ResponseWriter.WriteHeader(s) }
+func (r *recorder) Write(b []byte) (int, error) {
+	r.body = append(r.body, b...)
+	return r.ResponseWriter.Write(b)
+}
+
+// idempotent replays the stored response of an earlier POST with the same
+// Idempotency-Key (per user, 24 h). Only successful responses are stored, so a
+// request that failed can be retried with the same key.
+func (a *API) idempotent(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		who := auth.FromContext(r.Context())
+		if key == "" || who == nil {
+			next(w, r)
+			return
+		}
+		if len(key) > 200 {
+			writeProblem(w, &service.Problem{Status: 400, Title: "Bad request", Detail: "Idempotency-Key is too long"})
+			return
+		}
+		k := who.Subject + ":" + key
+		db := a.S.DB
+		db.Exec(r.Context(), `delete from idempotency where at < now() - interval '24 hours'`)
+		var status int
+		var body []byte
+		err := db.QueryRow(r.Context(), `select status, response from idempotency where key = $1`, k).Scan(&status, &body)
+		if err == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(status)
+			w.Write(body)
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			a.fail(w, r, err)
+			return
+		}
+		rec := &recorder{ResponseWriter: w, status: 200}
+		next(rec, r)
+		if rec.status/100 == 2 && json.Valid(rec.body) {
+			if _, err := db.Exec(context.WithoutCancel(r.Context()), `insert into idempotency (key, status, response) values ($1, $2, $3) on conflict do nothing`, k, rec.status, rec.body); err != nil {
+				a.Log.Error("idempotency record", "err", err)
+			}
+		}
+	}
+}
+
+func who(r *http.Request) *auth.Who { return auth.FromContext(r.Context()) }
+
+func (a *API) listSets(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := service.Filter{Kind: q.Get("kind"), Stage: q.Get("stage"), Q: q.Get("q")}
+	var err error
+	if f.Design, err = intParam(r, "design"); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if f.Devlog, err = intParam(r, "devlog"); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if f.Limit, err = intParam(r, "limit"); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	c, err := intParam(r, "cursor")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	f.Cursor = int64(c)
+	page, err := a.S.ListSets(r.Context(), f)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, page)
+}
+
+func (a *API) createSet(w http.ResponseWriter, r *http.Request) {
+	var in service.NewSet
+	if err := decode(r, &in); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	st, err := a.S.CreateSet(r.Context(), who(r), in)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Location", "v1/sets/"+st.Slug)
+	writeJSON(w, r, http.StatusCreated, st)
+}
+
+func (a *API) getSet(w http.ResponseWriter, r *http.Request) {
+	st, err := a.S.GetSet(r.Context(), r.PathValue("set"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, st)
+}
+
+func (a *API) patchSet(w http.ResponseWriter, r *http.Request) {
+	var p service.SetPatch
+	if err := decode(r, &p); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	// If-Match, when sent, must be the set's current ETag.
+	if im := r.Header.Get("If-Match"); im != "" {
+		cur, err := a.S.GetSet(r.Context(), r.PathValue("set"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		b, _ := json.Marshal(cur)
+		sum := sha256.Sum256(b)
+		if im != `"`+hex.EncodeToString(sum[:12])+`"` {
+			writeProblem(w, &service.Problem{Status: 412, Title: "Precondition failed", Detail: "the set changed since you read it", Extra: map[string]any{"conflict": "etag"}})
+			return
+		}
+	}
+	st, err := a.S.PatchSet(r.Context(), who(r), r.PathValue("set"), p)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, st)
+}
+
+func (a *API) lookup(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	kind, val := "design", q.Get("design")
+	if val == "" {
+		kind, val = "devlog", q.Get("devlog")
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil {
+		writeProblem(w, &service.Problem{Status: 400, Title: "Bad request", Detail: "give ?design=<n> or ?devlog=<n>"})
+		return
+	}
+	sets, err := a.S.Lookup(r.Context(), kind, n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"sets": sets})
+}
+
+func (a *API) timeline(w http.ResponseWriter, r *http.Request) {
+	ev, err := a.S.Timeline(r.Context(), r.PathValue("set"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"events": ev})
+}
+
+func (a *API) branches(w http.ResponseWriter, r *http.Request) {
+	bs, err := a.S.Branches(r.Context(), r.PathValue("set"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"branches": bs})
+}
+
+func (a *API) tree(w http.ResponseWriter, r *http.Request) {
+	t, err := a.S.Tree(r.Context(), r.PathValue("set"), r.URL.Query().Get("ref"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, t)
+}
+
+func (a *API) file(w http.ResponseWriter, r *http.Request) {
+	f, err := a.S.File(r.Context(), r.PathValue("set"), r.PathValue("path"), r.URL.Query().Get("ref"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, f)
+}
+
+func (a *API) history(w http.ResponseWriter, r *http.Request) {
+	limit, err := intParam(r, "limit")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	h, err := a.S.History(r.Context(), r.PathValue("set"), r.URL.Query().Get("ref"), r.URL.Query().Get("path"), limit)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"commits": h})
+}
+
+func (a *API) compare(w http.ResponseWriter, r *http.Request) {
+	base, head, ok := strings.Cut(r.PathValue("spec"), "...")
+	if !ok || base == "" || head == "" {
+		writeProblem(w, &service.Problem{Status: 400, Title: "Bad request", Detail: "compare/<base>...<head>"})
+		return
+	}
+	c, err := a.S.Compare(r.Context(), r.PathValue("set"), base, head, r.URL.Query().Get("content") != "false")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, c)
+}
+
+func (a *API) changes(w http.ResponseWriter, r *http.Request) {
+	cs, err := a.S.Changes(r.Context(), r.PathValue("set"), r.URL.Query().Get("state"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"changes": cs})
+}
+
+func (a *API) change(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil {
+		writeProblem(w, &service.Problem{Status: 400, Title: "Bad request", Detail: "change number"})
+		return
+	}
+	c, err := a.S.GetChange(r.Context(), r.PathValue("set"), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, c)
+}
+
+func (a *API) changesAcross(w http.ResponseWriter, r *http.Request) {
+	by := ""
+	if r.URL.Query().Get("mine") == "true" {
+		by = who(r).Username
+	}
+	cs, err := a.S.ChangesAcross(r.Context(), r.URL.Query().Get("state"), by)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"changes": cs})
+}
+
+// Hook is the webhook listener's handler (port 8107): Forgejo's deliveries, signed with
+// the secret Setup gave Forgejo (X-Forgejo-Signature: hex HMAC-SHA256 of the body).
+func Hook(s *service.Service, log *slog.Logger, verify func(body []byte, sig string) bool) http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, "read", http.StatusBadRequest)
+			return
+		}
+		sig := r.Header.Get("X-Forgejo-Signature")
+		if sig == "" {
+			sig = r.Header.Get("X-Gitea-Signature")
+		}
+		if !verify(body, sig) {
+			log.Warn("webhook with a bad signature", "remote", r.RemoteAddr)
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		event := r.Header.Get("X-Forgejo-Event")
+		if event == "" {
+			event = r.Header.Get("X-Gitea-Event")
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		log.Debug("webhook", "event", event, "bytes", len(body))
+		if err := s.Hook(ctx, event, body); err != nil {
+			log.Error("webhook", "event", event, "err", err)
+			http.Error(w, "failed", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintln(w, "ok")
+	})
+	return m
+}

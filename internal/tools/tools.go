@@ -1,0 +1,325 @@
+// Package tools is docver's MCP server (api.bjerre.io/mcp/docs): the same service layer
+// as the JSON API, so the rules are the same, except that MCP can't approve, accept
+// or set stages; those stay human actions in the web app.
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	"github.com/bjerre-io/docver/internal/auth"
+	"github.com/bjerre-io/docver/internal/service"
+	"github.com/jackc/pgx/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	statementTimeout = "5s"
+	queryRowCap      = 500
+)
+
+type Tools struct {
+	S   *service.Service
+	Log *slog.Logger
+}
+
+const Instructions = "Design documents, versioned in doc sets (one per project or fix), each a Forgejo repo of Markdown files. " +
+	"Find sets with find_doc_sets (by text, design # or dev log #), then get_doc_set, list_docs and read_doc. " +
+	"Refs are branches (main holds only accepted content; work is on feature/* and fix/*), lifecycle tags " +
+	"(review/N.k, accepted/N, pqa/M, final/M) or commits. Never create a doc set without asking the user first. " +
+	"Approving, accepting and stage tags are done by people in the web app, not here."
+
+func who(req *mcp.CallToolRequest) *auth.Who {
+	if req == nil || req.Extra == nil || req.Extra.TokenInfo == nil {
+		return nil
+	}
+	w, _ := req.Extra.TokenInfo.Extra[auth.WhoKey].(*auth.Who)
+	return w
+}
+
+func result(v any) (*mcp.CallToolResult, any, error) {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
+}
+
+// toolError reports a problem to the client as a tool error, with its members.
+func (t *Tools) toolError(err error) (*mcp.CallToolResult, any, error) {
+	var p *service.Problem
+	msg := "the request failed; see docver's log"
+	if errors.As(err, &p) {
+		m := map[string]any{"error": p.Title, "detail": p.Detail}
+		for k, v := range p.Extra {
+			m[k] = v
+		}
+		b, _ := json.Marshal(m)
+		msg = string(b)
+	} else if !errors.Is(err, context.Canceled) {
+		t.Log.Error("tool failed", "err", err)
+	}
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, nil, nil
+}
+
+func ro(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: ptr(false)}
+}
+
+func w(title string) *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{Title: title, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type FindArgs struct {
+	Q      string `json:"q,omitempty" jsonschema:"text in the title or slug"`
+	Kind   string `json:"kind,omitempty" jsonschema:"project or fix"`
+	Stage  string `json:"stage,omitempty" jsonschema:"drafting, baseline, pqa or final"`
+	Design int    `json:"design,omitempty" jsonschema:"a design number"`
+	Devlog int    `json:"devlog,omitempty" jsonschema:"a dev log number"`
+}
+
+func (t *Tools) Find(ctx context.Context, _ *mcp.CallToolRequest, a FindArgs) (*mcp.CallToolResult, any, error) {
+	if a.Design > 0 && a.Q == "" && a.Kind == "" && a.Stage == "" && a.Devlog == 0 {
+		sets, err := t.S.Lookup(ctx, "design", a.Design)
+		if err != nil {
+			return t.notFoundHint(err)
+		}
+		return result(map[string]any{"sets": sets})
+	}
+	if a.Devlog > 0 && a.Q == "" && a.Kind == "" && a.Stage == "" && a.Design == 0 {
+		sets, err := t.S.Lookup(ctx, "devlog", a.Devlog)
+		if err != nil {
+			return t.notFoundHint(err)
+		}
+		return result(map[string]any{"sets": sets})
+	}
+	page, err := t.S.ListSets(ctx, service.Filter{Q: a.Q, Kind: a.Kind, Stage: a.Stage, Design: a.Design, Devlog: a.Devlog, Limit: 50})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(page)
+}
+
+// notFoundHint turns "no set carries this number" into a plain answer with the hint.
+func (t *Tools) notFoundHint(err error) (*mcp.CallToolResult, any, error) {
+	var p *service.Problem
+	if errors.As(err, &p) && p.Status == 404 && p.Extra["create"] != nil {
+		return result(map[string]any{"sets": []any{}, "note": p.Detail + ". Ask the user before calling create_doc_set.", "create_doc_set_hint": p.Extra["create"]})
+	}
+	return t.toolError(err)
+}
+
+type SetArgs struct {
+	Set string `json:"set" jsonschema:"the doc set's slug"`
+}
+
+func (t *Tools) GetSet(ctx context.Context, _ *mcp.CallToolRequest, a SetArgs) (*mcp.CallToolResult, any, error) {
+	st, err := t.S.GetSet(ctx, a.Set)
+	if err != nil {
+		return t.toolError(err)
+	}
+	tl, err := t.S.Timeline(ctx, a.Set)
+	if err != nil {
+		return t.toolError(err)
+	}
+	bs, err := t.S.Branches(ctx, a.Set)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"set": st, "timeline": tl, "branches": bs})
+}
+
+type RefArgs struct {
+	Set string `json:"set" jsonschema:"the doc set's slug"`
+	Ref string `json:"ref,omitempty" jsonschema:"branch, tag or commit; default main"`
+}
+
+func (t *Tools) ListDocs(ctx context.Context, _ *mcp.CallToolRequest, a RefArgs) (*mcp.CallToolResult, any, error) {
+	tr, err := t.S.Tree(ctx, a.Set, a.Ref)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(tr)
+}
+
+type ReadArgs struct {
+	Set  string `json:"set" jsonschema:"the doc set's slug"`
+	Path string `json:"path" jsonschema:"file path, e.g. design.md"`
+	Ref  string `json:"ref,omitempty" jsonschema:"branch, tag (accepted/7, final/1) or commit; default main"`
+}
+
+func (t *Tools) ReadDoc(ctx context.Context, _ *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
+	f, err := t.S.File(ctx, a.Set, a.Path, a.Ref)
+	if err != nil {
+		return t.toolError(err)
+	}
+	head := fmt.Sprintf("<!-- %s/%s at %s (blob %s, last commit %s) -->\n", a.Set, f.Path, f.Ref, f.BlobSHA, f.Commit)
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: head + f.Content}}}, nil, nil
+}
+
+type CompareArgs struct {
+	Set  string `json:"set" jsonschema:"the doc set's slug"`
+	Base string `json:"base" jsonschema:"older ref, e.g. review/7.1"`
+	Head string `json:"head" jsonschema:"newer ref, e.g. review/7.2"`
+}
+
+func (t *Tools) Compare(ctx context.Context, _ *mcp.CallToolRequest, a CompareArgs) (*mcp.CallToolResult, any, error) {
+	c, err := t.S.Compare(ctx, a.Set, a.Base, a.Head, false)
+	if err != nil {
+		return t.toolError(err)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (%s) ... %s (%s): %d files changed\n\n", c.Base, c.BaseCommit[:min(12, len(c.BaseCommit))], c.Head, c.HeadCommit[:min(12, len(c.HeadCommit))], len(c.Files))
+	for _, f := range c.Files {
+		b.WriteString(f.Diff)
+		b.WriteString("\n")
+	}
+	if c.Truncated {
+		b.WriteString("(truncated)\n")
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: b.String()}}}, nil, nil
+}
+
+type ChangeArgs struct {
+	Set    string `json:"set" jsonschema:"the doc set's slug"`
+	Number int    `json:"number" jsonschema:"the change (pull request) number"`
+}
+
+func (t *Tools) GetChange(ctx context.Context, _ *mcp.CallToolRequest, a ChangeArgs) (*mcp.CallToolResult, any, error) {
+	c, err := t.S.GetChange(ctx, a.Set, a.Number)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(c)
+}
+
+type ListChangesArgs struct {
+	Set   string `json:"set,omitempty" jsonschema:"one doc set; empty for all"`
+	State string `json:"state,omitempty" jsonschema:"draft, in_review, changes_requested, approved, accepted or abandoned; empty for open ones"`
+	Mine  bool   `json:"mine,omitempty" jsonschema:"only changes I opened"`
+}
+
+func (t *Tools) ListChanges(ctx context.Context, req *mcp.CallToolRequest, a ListChangesArgs) (*mcp.CallToolResult, any, error) {
+	if a.Set != "" {
+		cs, err := t.S.Changes(ctx, a.Set, a.State)
+		if err != nil {
+			return t.toolError(err)
+		}
+		return result(map[string]any{"changes": cs})
+	}
+	by := ""
+	if a.Mine {
+		if wh := who(req); wh != nil {
+			by = wh.Username
+		}
+	}
+	cs, err := t.S.ChangesAcross(ctx, a.State, by)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"changes": cs})
+}
+
+type QueryArgs struct {
+	SQL string `json:"sql" jsonschema:"one read-only SELECT over the docs tables (doc_set, external_id, change, review_round, acceptance, lifecycle_event, draft, asset, asset_ref)"`
+}
+
+// Query runs one statement as docs_read (SELECT only) in a read-only transaction.
+func (t *Tools) Query(ctx context.Context, _ *mcp.CallToolRequest, a QueryArgs) (*mcp.CallToolResult, any, error) {
+	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a.SQL), ";"))
+	if q == "" {
+		return t.toolError(&service.Problem{Status: 400, Title: "Bad request", Detail: "sql is required"})
+	}
+	tx, err := t.S.DB.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return t.toolError(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	for _, s := range []string{"SET LOCAL statement_timeout = '" + statementTimeout + "'", "SET LOCAL ROLE docs_read"} {
+		if _, err := tx.Exec(ctx, s); err != nil {
+			return t.toolError(err)
+		}
+	}
+	rows, err := tx.Query(ctx, "SELECT to_jsonb(r) FROM ("+q+") r")
+	if err != nil {
+		return t.toolError(&service.Problem{Status: 400, Title: "Query failed", Detail: err.Error()})
+	}
+	defer rows.Close()
+	out := []json.RawMessage{}
+	more := false
+	for rows.Next() {
+		if len(out) == queryRowCap {
+			more = true
+			break
+		}
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return t.toolError(err)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return t.toolError(&service.Problem{Status: 400, Title: "Query failed", Detail: err.Error()})
+	}
+	return result(map[string]any{"rows": out, "truncated": more})
+}
+
+type CreateArgs struct {
+	Kind     string `json:"kind" jsonschema:"project or fix"`
+	Title    string `json:"title"`
+	Slug     string `json:"slug" jsonschema:"repo name: lower-case letters, digits and -, 2-63 characters"`
+	DesignID int    `json:"design_id,omitempty" jsonschema:"a design number"`
+	Devlog   []int  `json:"devlog,omitempty" jsonschema:"dev log numbers"`
+}
+
+func (t *Tools) Create(ctx context.Context, req *mcp.CallToolRequest, a CreateArgs) (*mcp.CallToolResult, any, error) {
+	st, err := t.S.CreateSet(ctx, who(req), service.NewSet{Kind: a.Kind, Title: a.Title, Slug: a.Slug, DesignID: a.DesignID, Devlog: a.Devlog})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(st)
+}
+
+type LinkArgs struct {
+	Set   string `json:"set" jsonschema:"the doc set's slug"`
+	Kind  string `json:"kind" jsonschema:"design or devlog"`
+	Value int    `json:"value" jsonschema:"the number"`
+}
+
+func (t *Tools) Link(ctx context.Context, req *mcp.CallToolRequest, a LinkArgs) (*mcp.CallToolResult, any, error) {
+	st, err := t.S.LinkID(ctx, who(req), a.Set, a.Kind, a.Value)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(st)
+}
+
+// Register adds every tool. Write tools check docs-write themselves (the service does).
+func (t *Tools) Register(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "find_doc_sets", Annotations: ro("Find doc sets"),
+		Description: "Search doc sets by text, kind, stage, design # or dev log #. A number nobody carries returns no sets and a hint for create_doc_set: ask the user before creating one."}, t.Find)
+	mcp.AddTool(s, &mcp.Tool{Name: "get_doc_set", Annotations: ro("Get a doc set"),
+		Description: "A doc set's IDs, stage, open changes, lifecycle timeline and branches."}, t.GetSet)
+	mcp.AddTool(s, &mcp.Tool{Name: "list_docs", Annotations: ro("List documents"),
+		Description: "The files of a doc set at a branch, tag or commit (default main)."}, t.ListDocs)
+	mcp.AddTool(s, &mcp.Tool{Name: "read_doc", Annotations: ro("Read a document"),
+		Description: "A document's Markdown at a branch, tag (accepted/7, final/1) or commit (default main)."}, t.ReadDoc)
+	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
+		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
+	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),
+		Description: "A change (pull request into main): state, head, review rounds."}, t.GetChange)
+	mcp.AddTool(s, &mcp.Tool{Name: "list_changes", Annotations: ro("List changes"),
+		Description: "Changes in one doc set or across all; open ones unless a state is given; mine=true for the ones I opened."}, t.ListChanges)
+	mcp.AddTool(s, &mcp.Tool{Name: "query", Annotations: ro("Query the docs database"),
+		Description: fmt.Sprintf("One read-only SQL SELECT over the docs tables, at most %d rows.", queryRowCap)}, t.Query)
+	mcp.AddTool(s, &mcp.Tool{Name: "create_doc_set", Annotations: w("Create a doc set"),
+		Description: "Create a doc set (a repo from the kind's templates, with change 1 for the initial draft). Only after the user asked for it or confirmed. Needs docs-write."}, t.Create)
+	mcp.AddTool(s, &mcp.Tool{Name: "link_id", Annotations: w("Link a design # or dev log #"),
+		Description: "Add a design # or dev log # to a doc set (a set can carry many; a number can be on several sets). Needs docs-write."}, t.Link)
+}
