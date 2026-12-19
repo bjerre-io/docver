@@ -31,6 +31,8 @@ const Instructions = "Design documents, versioned in doc sets (one per project o
 	"Find sets with find_doc_sets (by text, design # or dev log #), then get_doc_set, list_docs and read_doc. " +
 	"Refs are branches (main holds only accepted content; work is on feature/* and fix/*), lifecycle tags " +
 	"(review/N.k, accepted/N, pqa/M, final/M) or commits. Never create a doc set without asking the user first. " +
+	"To edit: start_branch (opens a draft change), read the files, write_docs with the branch head as base_commit, " +
+	"then submit_round when a version is ready for review; comment adds line comments. " +
 	"Approving, accepting and stage tags are done by people in the web app, not here."
 
 func who(req *mcp.CallToolRequest) *auth.Who {
@@ -300,6 +302,81 @@ func (t *Tools) Link(ctx context.Context, req *mcp.CallToolRequest, a LinkArgs) 
 	return result(st)
 }
 
+type StartBranchArgs struct {
+	Set   string `json:"set" jsonschema:"the doc set's slug"`
+	Type  string `json:"type" jsonschema:"feature or fix"`
+	Slug  string `json:"slug" jsonschema:"branch name after feature/ or fix/: lower-case letters, digits and -"`
+	From  string `json:"from,omitempty" jsonschema:"branch, tag or commit to start from; default main"`
+	Title string `json:"title,omitempty" jsonschema:"title of the draft change; default from the slug"`
+}
+
+func (t *Tools) StartBranch(ctx context.Context, req *mcp.CallToolRequest, a StartBranchArgs) (*mcp.CallToolResult, any, error) {
+	out, err := t.S.StartBranch(ctx, who(req), a.Set, service.NewBranch{Type: a.Type, Slug: a.Slug, From: a.From, Title: a.Title})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(out)
+}
+
+type FileOpArg struct {
+	Op      string  `json:"op" jsonschema:"put (create or replace), delete or move"`
+	Path    string  `json:"path" jsonschema:"file path in the set, e.g. design.md"`
+	From    string  `json:"from,omitempty" jsonschema:"move only: the old path"`
+	Content *string `json:"content,omitempty" jsonschema:"the whole new file (put; optional for move)"`
+	BlobSHA string  `json:"blob_sha,omitempty" jsonschema:"the blob sha you read the file at (from list_docs or read_doc), to detect concurrent edits"`
+}
+
+type WriteDocsArgs struct {
+	Set        string      `json:"set" jsonschema:"the doc set's slug"`
+	Branch     string      `json:"branch" jsonschema:"feature/<slug> or fix/<slug>; never main"`
+	BaseCommit string      `json:"base_commit" jsonschema:"the branch head you read from (get_doc_set branches, or a previous write_docs)"`
+	Message    string      `json:"message" jsonschema:"commit message: what changed and why"`
+	Changes    []FileOpArg `json:"changes" jsonschema:"the files, all in one commit"`
+}
+
+func (t *Tools) WriteDocs(ctx context.Context, req *mcp.CallToolRequest, a WriteDocsArgs) (*mcp.CallToolResult, any, error) {
+	ops := make([]service.FileOp, len(a.Changes))
+	for i, c := range a.Changes {
+		ops[i] = service.FileOp{Op: c.Op, Path: c.Path, From: c.From, Content: c.Content, BlobSHA: c.BlobSHA}
+	}
+	out, err := t.S.Commit(ctx, who(req), a.Set, service.NewCommit{Branch: a.Branch, BaseCommit: a.BaseCommit, Message: a.Message, Changes: ops})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(out)
+}
+
+type RoundArgs struct {
+	Set    string `json:"set" jsonschema:"the doc set's slug"`
+	Number int    `json:"number" jsonschema:"the change number"`
+	Note   string `json:"note,omitempty" jsonschema:"what reviewers should look at in this round"`
+}
+
+func (t *Tools) SubmitRound(ctx context.Context, req *mcp.CallToolRequest, a RoundArgs) (*mcp.CallToolResult, any, error) {
+	out, err := t.S.SubmitRound(ctx, who(req), a.Set, a.Number, a.Note)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(out)
+}
+
+type CommentArgs struct {
+	Set    string `json:"set" jsonschema:"the doc set's slug"`
+	Number int    `json:"number" jsonschema:"the change number"`
+	Path   string `json:"path" jsonschema:"file path"`
+	Line   int    `json:"line" jsonschema:"line number in the file at the change's head (it must be in the diff)"`
+	Side   string `json:"side,omitempty" jsonschema:"new (default) or old"`
+	Body   string `json:"body" jsonschema:"the comment, Markdown"`
+}
+
+func (t *Tools) Comment(ctx context.Context, req *mcp.CallToolRequest, a CommentArgs) (*mcp.CallToolResult, any, error) {
+	out, err := t.S.AddComment(ctx, who(req), a.Set, a.Number, service.NewComment{Path: a.Path, Line: a.Line, Side: a.Side, Body: a.Body})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(out)
+}
+
 // Register adds every tool. Write tools check docs-write themselves (the service does).
 func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "find_doc_sets", Annotations: ro("Find doc sets"),
@@ -313,7 +390,7 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),
-		Description: "A change (pull request into main): state, head, review rounds."}, t.GetChange)
+		Description: "A change (pull request into main): state, head, review rounds, reviews, and the gates that decide whether it can be accepted."}, t.GetChange)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_changes", Annotations: ro("List changes"),
 		Description: "Changes in one doc set or across all; open ones unless a state is given; mine=true for the ones I opened."}, t.ListChanges)
 	mcp.AddTool(s, &mcp.Tool{Name: "query", Annotations: ro("Query the docs database"),
@@ -322,4 +399,13 @@ func (t *Tools) Register(s *mcp.Server) {
 		Description: "Create a doc set (a repo from the kind's templates, with change 1 for the initial draft). Only after the user asked for it or confirmed. Needs docs-write."}, t.Create)
 	mcp.AddTool(s, &mcp.Tool{Name: "link_id", Annotations: w("Link a design # or dev log #"),
 		Description: "Add a design # or dev log # to a doc set (a set can carry many; a number can be on several sets). Needs docs-write."}, t.Link)
+	mcp.AddTool(s, &mcp.Tool{Name: "start_branch", Annotations: w("Start a branch"),
+		Description: "Start feature/<slug> or fix/<slug> (from main by default) and open a draft change for it. Needs docs-write."}, t.StartBranch)
+	mcp.AddTool(s, &mcp.Tool{Name: "write_docs", Annotations: w("Write documents"),
+		Description: "Commit changes to one or more files on a branch, as one commit. Never main. base_commit is the head you read from: " +
+			"if a file you touch changed since, you get a conflict with the current head; re-read and try again. Returns the new head. Needs docs-write."}, t.WriteDocs)
+	mcp.AddTool(s, &mcp.Tool{Name: "submit_round", Annotations: w("Submit a review round"),
+		Description: "Submit the change's current head for review (tags review/N.k). Needs new commits since the last round. Needs docs-write."}, t.SubmitRound)
+	mcp.AddTool(s, &mcp.Tool{Name: "comment", Annotations: w("Comment on a line"),
+		Description: "A line comment on a change, as the user. Comments only: approving and requesting changes are done by people in the web app. Needs docs-write."}, t.Comment)
 }

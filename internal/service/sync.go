@@ -70,7 +70,7 @@ func (s *Service) Hook(ctx context.Context, event string, body []byte) error {
 	tag := strings.TrimPrefix(p.Ref, "refs/tags/")
 	switch {
 	case event == "create" && p.RefType == "tag":
-		return s.recordTag(ctx, id, tag, p.SHA, p.Sender.Login, "")
+		return s.recordTag(ctx, id, tag, p.SHA, p.Sender.Login, "", false)
 	case event == "delete" && p.RefType == "tag" && lifecycleRe.MatchString(tag):
 		// Protected tags can only be deleted by an admin; keep the record, say so.
 		s.Log.Warn("a lifecycle tag was deleted in Forgejo; its record stays", "set", p.Repo.Name, "tag", tag, "by", p.Sender.Login)
@@ -149,8 +149,10 @@ func (s *Service) applyPull(ctx context.Context, setID int64, action string, p p
 }
 
 // recordTag stores a lifecycle tag (others are ignored) and, for review tags, the
-// round; then refreshes the set's stage. Recording twice is a no-op.
-func (s *Service) recordTag(ctx context.Context, setID int64, tag, sha, actor, note string) error {
+// round; then refreshes the set's stage. Recording twice is a no-op, except that docver
+// recording its own action (own) replaces what the webhook may have recorded first
+// (the bot as actor) with the person it acted for.
+func (s *Service) recordTag(ctx context.Context, setID int64, tag, sha, actor, note string, own bool) error {
 	if !lifecycleRe.MatchString(tag) || sha == "" {
 		return nil
 	}
@@ -159,8 +161,12 @@ func (s *Service) recordTag(ctx context.Context, setID int64, tag, sha, actor, n
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	onConflict := `do nothing`
+	if own {
+		onConflict = `do update set actor = excluded.actor, note = excluded.note`
+	}
 	if _, err := tx.Exec(ctx, `insert into lifecycle_event (doc_set_id, tag, commit_sha, actor, note) values ($1, $2, $3, $4, nullif($5, ''))
-		on conflict (doc_set_id, tag) do nothing`, setID, tag, sha, actor, note); err != nil {
+		on conflict (doc_set_id, tag) `+onConflict, setID, tag, sha, actor, note); err != nil {
 		return err
 	}
 	if m := reviewRe.FindStringSubmatch(tag); m != nil {
@@ -168,7 +174,8 @@ func (s *Service) recordTag(ctx context.Context, setID int64, tag, sha, actor, n
 		r, _ := strconv.Atoi(m[2])
 		if _, err := tx.Exec(ctx, `insert into review_round (doc_set_id, number, round, commit_sha, submitted_by)
 			select $1, $2, $3, $4, $5 where exists (select 1 from change where doc_set_id = $1 and number = $2)
-			on conflict do nothing`, setID, n, r, sha, actor); err != nil {
+			on conflict (doc_set_id, number, round) do update set submitted_by = case when $6 then excluded.submitted_by else review_round.submitted_by end`,
+			setID, n, r, sha, actor, own); err != nil {
 			return err
 		}
 	}
@@ -238,7 +245,7 @@ func (s *Service) Resync(ctx context.Context, slug string) (int, error) {
 			return 0, err
 		}
 		for _, t := range tags {
-			if err := s.recordTag(ctx, st.id, t.Name, t.Commit.SHA, "resync", ""); err != nil {
+			if err := s.recordTag(ctx, st.id, t.Name, t.Commit.SHA, "resync", "", false); err != nil {
 				return 0, err
 			}
 		}

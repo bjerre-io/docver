@@ -10,7 +10,7 @@ Git is the source of truth for the documents. Postgres keeps only what Git has n
 place for: external IDs, change state, rounds, acceptance and the event log. All of
 it can be rebuilt from Forgejo with `docver resync`.
 
-## What it does (v0.1)
+## What it does
 
 - At start: applies its schema migrations. Creates the org and its `writers` team if
   they are missing. (Re)creates the org webhook with a fresh secret, kept in memory only.
@@ -23,15 +23,52 @@ it can be rebuilt from Forgejo with `docver resync`.
 - **Lookup** by number (`GET /v1/lookup?design=…|devlog=…`). One number may point to
   several sets, and a set may carry several numbers. Nothing is created
   automatically.
+- **Branches and commits**: `POST /v1/sets/{set}/branches` starts `feature/<slug>` or
+  `fix/<slug>` and opens a draft change. `POST …/commits` makes one multi-file commit.
+  Its `base_commit` is the head the writer started from: the commit goes through if
+  none of the touched files changed since, and is a 409 naming the head and paths
+  otherwise. `main` is refused. `POST …/branches/{branch}/update` brings `main` in.
+- **Changes**: `POST …/changes` opens one for an existing branch. Under
+  `…/changes/{n}`: `rounds` tags `review/N.k` at the head (new commits needed),
+  `comments` adds a line comment, `reviews` records approve, request_changes or
+  comment, and `abandon` closes the PR with a reason (the branch stays).
+- **Acceptance** (`POST …/changes/{n}/accept {head_sha}`, web app only) checks, in order:
+  - the caller is in `docs-accept`;
+  - the approvals meet the policy, made on the current head, with no open request for
+    changes;
+  - the required review rounds were submitted;
+  - the PR is mergeable and `head_sha` is the head the caller saw;
+  - lint: top-level documents have `doc_type` and `title` frontmatter, there is one
+    document per `doc_type`, and `[[links]]` resolve.
+
+  Then it squash-merges as the bot, tags `accepted/N`, records who accepted and who
+  reviewed, and moves the set to `baseline`. `GET …/changes/{n}` shows every gate.
+- **Stages**: `POST …/stages {stage: pqa|final, commit}` tags main's head `pqa/M` or
+  `final/M`. pqa needs a baseline, final needs pqa, and no approved change may be
+  waiting. Accepting a change afterwards reopens the set to `baseline`.
 - **Sync** from webhooks: PR state becomes change state, and tags become rounds and
-  the stage (`drafting → baseline → pqa → final`). A full resync runs at start and
-  every 30 minutes.
+  stages. A full resync runs at start and every 30 minutes.
 - **Read**: sets, timeline, branches, tree, files, history, compare (unified diff),
   changes.
 - **MCP tools**: `find_doc_sets`, `get_doc_set`, `list_docs`, `read_doc`, `compare`,
   `get_change`, `list_changes`, `query` (read-only SQL as `docs_read`),
-  `create_doc_set`, `link_id`. There are no approve, accept or stage tools: those
-  stay with people in the web app.
+  `create_doc_set`, `link_id`, `start_branch`, `write_docs`, `submit_round` and
+  `comment`. There are no approve, request-changes, accept or stage tools: those stay
+  with people in the web app.
+
+**Policy** per kind, overridable per set through `PATCH /v1/sets/{set} {policy}`
+(`docs-accept`):
+
+| kind | approvals | allow_self | rounds |
+|---|---|---|---|
+| `project` | 1 | true | 1 |
+| `fix` | 1 | true | 0 |
+
+**Reviews are recorded in docver, not taken from Forgejo.** Forgejo refuses an author's
+verdict on their own PR, and it doesn't know who is in `docs-accept`. Each verdict
+made through docver is also posted to the PR: an author's own approval appears there
+as a comment and counts as *self-accepted*. Approvals made directly in Forgejo's UI
+don't count.
 
 ## Access
 
@@ -65,7 +102,7 @@ the bot's Sudo header, and added to `writers`. Someone without a Forgejo account
 | `FORGEJO_ORG` / `FORGEJO_BOT` | `design` / `docver` |
 
 The bot must be a Forgejo admin. Its token needs the scopes
-`write:admin,write:organization,write:repository,write:user`. The database role needs
+`write:admin,write:issue,write:organization,write:repository,write:user`. The database role needs
 a `docs_read` role (no login) that it is a member of, for the `query` tool.
 
 Commands: `docver` (serve), `docver resync [set]`, `docver version`.

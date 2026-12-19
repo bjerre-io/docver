@@ -27,7 +27,7 @@ type Forgejo struct {
 }
 
 // BotScopes are the scopes of the bot's token, as the fleet's docver-token unit makes it.
-const BotScopes = "write:admin,write:organization,write:repository,write:user"
+const BotScopes = "write:admin,write:issue,write:organization,write:repository,write:user"
 
 func freePort(t *testing.T) int {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

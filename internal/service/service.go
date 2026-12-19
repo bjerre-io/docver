@@ -764,7 +764,13 @@ type Round struct {
 
 type ChangeDetail struct {
 	Change
-	Rounds []Round `json:"round_list"`
+	Rounds    []Round       `json:"round_list"`
+	Reviews   []ReviewEntry `json:"reviews"`
+	Policy    *Policy       `json:"policy,omitempty"`
+	Mergeable *bool         `json:"mergeable,omitempty"`
+	// Gates: what accepting needs, in the order accept checks them (open changes only).
+	Gates      []Gate `json:"gates,omitempty"`
+	Acceptable bool   `json:"acceptable"`
 }
 
 func (s *Service) GetChange(ctx context.Context, slug string, number int) (*ChangeDetail, error) {
@@ -776,26 +782,57 @@ func (s *Service) GetChange(ctx context.Context, slug string, number int) (*Chan
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range all {
-		if c.Number == number {
-			d := &ChangeDetail{Change: c, Rounds: []Round{}}
-			rows, err := s.DB.Query(ctx, `select round, commit_sha, submitted_by, at from review_round where doc_set_id = $1 and number = $2 order by round`, id, number)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var r Round
-				if err := rows.Scan(&r.Round, &r.Commit, &r.SubmittedBy, &r.At); err != nil {
-					return nil, err
-				}
-				r.Tag = fmt.Sprintf("review/%d.%d", number, r.Round)
-				d.Rounds = append(d.Rounds, r)
-			}
-			return d, rows.Err()
-		}
+	i := slices.IndexFunc(all, func(c Change) bool { return c.Number == number })
+	if i < 0 {
+		return nil, notFound(fmt.Sprintf("no change %d in %q", number, slug))
 	}
-	return nil, notFound(fmt.Sprintf("no change %d in %q", number, slug))
+	d := &ChangeDetail{Change: all[i], Rounds: []Round{}}
+	rows, err := s.DB.Query(ctx, `select round, commit_sha, submitted_by, at from review_round where doc_set_id = $1 and number = $2 order by round`, id, number)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var r Round
+		if err := rows.Scan(&r.Round, &r.Commit, &r.SubmittedBy, &r.At); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		r.Tag = fmt.Sprintf("review/%d.%d", number, r.Round)
+		d.Rounds = append(d.Rounds, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if d.Reviews, err = s.reviews(ctx, id, number, d.HeadSHA); err != nil {
+		return nil, err
+	}
+	if !slices.Contains(openStates, d.State) {
+		return d, nil
+	}
+	c, err := s.loadChange(ctx, slug, number)
+	if err != nil {
+		return nil, err
+	}
+	p, err := policyFor(c.kind, c.policy)
+	if err != nil {
+		return nil, err
+	}
+	d.Policy = &p
+	pr, err := s.FJ.Pull(ctx, s.Cfg.Org, slug, int64(number))
+	if err != nil {
+		return nil, err
+	}
+	d.HeadSHA = pr.Head.SHA
+	for i := range d.Reviews {
+		d.Reviews[i].Current = d.Reviews[i].HeadSHA == pr.Head.SHA
+	}
+	d.Mergeable = &pr.Mergeable
+	if d.Gates, _, err = s.gates(ctx, c, pr); err != nil {
+		return nil, err
+	}
+	d.Acceptable = !slices.ContainsFunc(d.Gates, func(g Gate) bool { return !g.OK })
+	return d, nil
 }
 
 // ChangesAcross lists changes in every set, e.g. everything open.

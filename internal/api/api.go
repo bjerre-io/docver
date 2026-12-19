@@ -44,6 +44,60 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("GET /v1/sets/{set}/changes", a.changes)
 	m.HandleFunc("GET /v1/sets/{set}/changes/{n}", a.change)
 	m.HandleFunc("GET /v1/changes", a.changesAcross)
+
+	// Writes. Every POST takes an Idempotency-Key.
+	m.HandleFunc("POST /v1/sets/{set}/branches", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewBranch) (any, error) {
+		return a.S.StartBranch(r.Context(), who(r), r.PathValue("set"), in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/branches/{branch...}", a.idempotent(a.branchAction))
+	m.HandleFunc("POST /v1/sets/{set}/commits", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewCommit) (any, error) {
+		return a.S.Commit(r.Context(), who(r), r.PathValue("set"), in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewChange) (any, error) {
+		return a.S.OpenChange(r.Context(), who(r), r.PathValue("set"), in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes/{n}/rounds", a.idempotent(handle(a, 201, func(r *http.Request, in struct {
+		Note string `json:"note"`
+	}) (any, error) {
+		n, err := changeNumber(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.S.SubmitRound(r.Context(), who(r), r.PathValue("set"), n, in.Note)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes/{n}/comments", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewComment) (any, error) {
+		n, err := changeNumber(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.S.AddComment(r.Context(), who(r), r.PathValue("set"), n, in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes/{n}/reviews", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewReview) (any, error) {
+		n, err := changeNumber(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.S.Review(r.Context(), who(r), r.PathValue("set"), n, in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes/{n}/accept", a.idempotent(handle(a, 200, func(r *http.Request, in service.AcceptRequest) (any, error) {
+		n, err := changeNumber(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.S.Accept(r.Context(), who(r), r.PathValue("set"), n, in)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/changes/{n}/abandon", a.idempotent(handle(a, 200, func(r *http.Request, in struct {
+		Reason string `json:"reason"`
+	}) (any, error) {
+		n, err := changeNumber(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.S.Abandon(r.Context(), who(r), r.PathValue("set"), n, in.Reason)
+	})))
+	m.HandleFunc("POST /v1/sets/{set}/stages", a.idempotent(handle(a, 201, func(r *http.Request, in service.StageRequest) (any, error) {
+		return a.S.SetStage(r.Context(), who(r), r.PathValue("set"), in)
+	})))
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, &service.Problem{Status: 404, Title: "Not found", Detail: "no such route"})
 	})
@@ -95,7 +149,7 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 }
 
 func decode(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20)) // a commit may carry 5 MB of files, JSON-escaped
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return &service.Problem{Status: 400, Title: "Bad request", Detail: "body: " + err.Error()}
@@ -171,6 +225,55 @@ func (a *API) idempotent(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func who(r *http.Request) *auth.Who { return auth.FromContext(r.Context()) }
+
+// handle decodes the body into T, calls the service and writes the result.
+func handle[T any](a *API, status int, call func(r *http.Request, in T) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in T
+		if err := decode(r, &in); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		out, err := call(r, in)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, status, out)
+	}
+}
+
+func changeNumber(r *http.Request) (int, error) {
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n <= 0 {
+		return 0, &service.Problem{Status: 400, Title: "Bad request", Detail: "change number"}
+	}
+	return n, nil
+}
+
+// branchAction is POST /sets/{set}/branches/{branch}/update (branch names have a /).
+func (a *API) branchAction(w http.ResponseWriter, r *http.Request) {
+	branch, ok := strings.CutSuffix(r.PathValue("branch"), "/update")
+	if !ok {
+		writeProblem(w, &service.Problem{Status: 404, Title: "Not found", Detail: "POST /sets/{set}/branches/{branch}/update"})
+		return
+	}
+	var in struct {
+		Style string `json:"style"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &in); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	c, err := a.S.UpdateBranch(r.Context(), who(r), r.PathValue("set"), branch, in.Style)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, c)
+}
 
 func (a *API) listSets(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

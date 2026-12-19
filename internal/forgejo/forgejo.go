@@ -529,14 +529,18 @@ func (c *Client) CreateTag(ctx context.Context, owner, name, tag, target, messag
 // Pull requests
 
 type Pull struct {
-	Number   int64  `json:"number"`
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	State    string `json:"state"` // open or closed
-	Merged   bool   `json:"merged"`
-	HTMLURL  string `json:"html_url"`
-	Draft    bool   `json:"draft"`
-	MergedBy *struct {
+	Number  int64  `json:"number"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+	State   string `json:"state"` // open or closed
+	Merged  bool   `json:"merged"`
+	HTMLURL string `json:"html_url"`
+	Draft   bool   `json:"draft"`
+	// Mergeable is false while there are conflicts with the base (Forgejo checks it
+	// in the background after each push).
+	Mergeable      bool    `json:"mergeable"`
+	MergeCommitSHA *string `json:"merge_commit_sha"`
+	MergedBy       *struct {
 		Login string `json:"login"`
 	} `json:"merged_by"`
 	User struct {
@@ -583,4 +587,72 @@ func (c *Client) Pull(ctx context.Context, owner, name string, number int64) (*P
 // EditPull changes a pull request (title, body, state "closed" or "open").
 func (c *Client) EditPull(ctx context.Context, owner, name string, number int64, fields map[string]any) error {
 	return c.do(ctx, "PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", esc(owner), esc(name), number), fields, nil)
+}
+
+// ReviewComment is a line comment in a review: on the new side (NewLine) or the old.
+type ReviewComment struct {
+	Path    string `json:"path"`
+	Body    string `json:"body"`
+	NewLine int    `json:"new_position,omitempty"`
+	OldLine int    `json:"old_position,omitempty"`
+}
+
+// CreateReview posts a review (event APPROVED, REQUEST_CHANGES or COMMENT) on commit.
+func (c *Client) CreateReview(ctx context.Context, owner, name string, number int64, event, body, commit string, comments []ReviewComment) (int64, error) {
+	in := map[string]any{"event": event, "body": body, "commit_id": commit}
+	if len(comments) > 0 {
+		in["comments"] = comments
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	err := c.do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", esc(owner), esc(name), number), in, &out)
+	return out.ID, err
+}
+
+// Comment adds a comment to a pull request's conversation.
+func (c *Client) Comment(ctx context.Context, owner, name string, number int64, body string) error {
+	return c.do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/issues/%d/comments", esc(owner), esc(name), number), map[string]any{"body": body}, nil)
+}
+
+// SquashMerge merges a pull request as one commit if its head is still head, and
+// deletes the branch. Forgejo answers 405 while it is still checking the pull request
+// after a push; that is retried for up to 30 s. Returns the merge commit.
+func (c *Client) SquashMerge(ctx context.Context, owner, name string, number int64, head, title, message string) (string, error) {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", esc(owner), esc(name), number)
+	in := map[string]any{"Do": "squash", "MergeTitleField": title, "MergeMessageField": message,
+		"head_commit_id": head, "delete_branch_after_merge": true}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := c.do(ctx, "POST", path, in, nil)
+		if err == nil {
+			break
+		}
+		if !IsStatus(err, 405) || time.Now().After(deadline) {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	p, err := c.Pull(ctx, owner, name, number)
+	if err != nil {
+		return "", err
+	}
+	if !p.Merged || p.MergeCommitSHA == nil {
+		return "", fmt.Errorf("pull %d isn't merged after the merge call", number)
+	}
+	return *p.MergeCommitSHA, nil
+}
+
+// UpdatePull brings main into the pull request's branch (style merge or rebase).
+func (c *Client) UpdatePull(ctx context.Context, owner, name string, number int64, style string) error {
+	return c.do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/pulls/%d/update?style=%s", esc(owner), esc(name), number, url.QueryEscape(style)), nil, nil)
+}
+
+// Raw calls any API path (relative to /api/v1), for calls without a method here.
+func (c *Client) Raw(ctx context.Context, method, path string, in, out any) error {
+	return c.do(ctx, method, path, in, out)
 }
