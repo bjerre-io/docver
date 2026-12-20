@@ -24,6 +24,10 @@
 //	FORGEJO_TOKEN_FILE  the bot's token (default $CREDENTIALS_DIRECTORY/forgejo-token)
 //	FORGEJO_ORG         design
 //	FORGEJO_BOT         docver
+//	ASSET_BASE_URL      https://design.bjerre.io/a/ (where the web app serves images)
+//	R2_ENDPOINT         https://<account>.r2.cloudflarestorage.com (unset: no image uploads)
+//	R2_BUCKET           docver-assets
+//	R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY  a key limited to that bucket
 package main
 
 import (
@@ -44,6 +48,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/docver/internal/api"
+	"github.com/bjerre-io/docver/internal/assets"
 	"github.com/bjerre-io/docver/internal/auth"
 	"github.com/bjerre-io/docver/internal/forgejo"
 	"github.com/bjerre-io/docver/internal/service"
@@ -127,8 +132,19 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 		Bot:           env("FORGEJO_BOT", "docver"),
 		PublicForgejo: env("FORGEJO_PUBLIC_URL", "https://git.bjerre.io"),
 		HookURL:       env("HOOK_URL", "http://127.0.0.1:8107/hook"),
+		AssetBase:     env("ASSET_BASE_URL", "https://design.bjerre.io/a/"),
 		Version:       version,
 	})
+	if ep := os.Getenv("R2_ENDPOINT"); ep != "" {
+		st, err := assets.NewS3(ep, env("R2_BUCKET", "docver-assets"), os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY"))
+		if err != nil {
+			db.Close()
+			return nil, nil, fmt.Errorf("R2: %w", err)
+		}
+		s.Assets = st
+	} else {
+		log.Info("R2_ENDPOINT isn't set: image uploads are off")
+	}
 	return s, db.Close, nil
 }
 

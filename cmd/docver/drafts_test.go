@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
-	"net/http"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"

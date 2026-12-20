@@ -291,6 +291,13 @@ func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) 
 				types[t] = p
 			}
 		}
+		bad, err := s.unknownAssets(ctx, f.Content)
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range bad {
+			problems = append(problems, fmt.Sprintf("%s: image %s isn't stored (upload it again)", p, u))
+		}
 		body := fenceRe.ReplaceAllString(f.Content, "")
 		for _, m := range wikiLinkRe.FindAllStringSubmatch(body, -1) {
 			if !resolves(p, m[1]) {
@@ -604,6 +611,25 @@ func (s *Service) commitAs(ctx context.Context, user, trail string, setID int64,
 		return nil, err
 	}
 	out := &CommitResult{Commit: c.SHA, Branch: in.Branch, URL: s.repoURL(slug) + "/commit/" + c.SHA}
+	for _, op := range in.Changes {
+		switch op.Op {
+		case "delete":
+			err = s.refreshRefs(ctx, setID, op.Path, nil)
+		case "move":
+			if op.Content != nil {
+				if err = s.refreshRefs(ctx, setID, op.From, nil); err == nil {
+					err = s.refreshRefs(ctx, setID, op.Path, op.Content)
+				}
+			} else {
+				_, err = s.DB.Exec(ctx, `update asset_ref set path = $3 where doc_set_id = $1 and path = $2`, setID, op.From, op.Path)
+			}
+		default:
+			err = s.refreshRefs(ctx, setID, op.Path, op.Content)
+		}
+		if err != nil {
+			s.Log.Error("image references", "set", slug, "path", op.Path, "err", err)
+		}
+	}
 	// The webhook does the same; doing it here makes the next read current.
 	err = s.DB.QueryRow(ctx, `update change set head_sha = $3, state = case when state = 'approved' then 'in_review'::change_state else state end
 		where doc_set_id = $1 and branch = $2 and state::text = any($4) returning number`, setID, in.Branch, c.SHA, openStates).Scan(&out.Change)

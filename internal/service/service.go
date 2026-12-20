@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bjerre-io/docver/internal/assets"
 	"github.com/bjerre-io/docver/internal/auth"
 	"github.com/bjerre-io/docver/internal/forgejo"
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,7 @@ type Config struct {
 	Bot           string // docver's Forgejo user: docver
 	PublicForgejo string // https://git.bjerre.io, for links
 	HookURL       string // what Forgejo calls: http://127.0.0.1:8107/hook
+	AssetBase     string // public URL of images: https://design.bjerre.io/a/ ("": no images)
 	Version       string
 }
 
@@ -39,6 +41,8 @@ type Service struct {
 	FJ  *forgejo.Client
 	Log *slog.Logger
 	Cfg Config
+	// Assets stores images (R2); nil when it isn't configured.
+	Assets assets.Store
 
 	mu          sync.Mutex
 	hookSecret  []byte

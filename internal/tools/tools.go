@@ -5,6 +5,7 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -395,6 +396,24 @@ func (t *Tools) Comment(ctx context.Context, req *mcp.CallToolRequest, a Comment
 	return result(out)
 }
 
+type UploadArgs struct {
+	Data string `json:"data" jsonschema:"the image, base64 (PNG, JPEG, WebP, GIF or SVG; up to 10 MB)"`
+	Mime string `json:"mime,omitempty" jsonschema:"its type, e.g. image/png (checked against the bytes)"`
+	Alt  string `json:"alt" jsonschema:"alt text: what the image shows"`
+}
+
+func (t *Tools) UploadImage(ctx context.Context, req *mcp.CallToolRequest, a UploadArgs) (*mcp.CallToolResult, any, error) {
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(a.Data))
+	if err != nil {
+		return t.toolError(&service.Problem{Status: 400, Title: "Bad request", Detail: "data must be base64"})
+	}
+	as, err := t.S.Upload(ctx, who(req), data, a.Mime, a.Alt)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(as)
+}
+
 // Register adds every tool. Write tools check docs-write themselves (the service does).
 func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "find_doc_sets", Annotations: ro("Find doc sets"),
@@ -424,6 +443,9 @@ func (t *Tools) Register(s *mcp.Server) {
 			"if a file you touch changed since, you get a conflict with the current head; re-read and try again. Returns the new head. Needs docs-write."}, t.WriteDocs)
 	mcp.AddTool(s, &mcp.Tool{Name: "submit_round", Annotations: w("Submit a review round"),
 		Description: "Submit the change's current head for review (tags review/N.k). Needs new commits since the last round. Needs docs-write."}, t.SubmitRound)
+	mcp.AddTool(s, &mcp.Tool{Name: "upload_image", Annotations: w("Upload an image"),
+		Description: "Store an image and get its fixed public URL and a Markdown line to put in a document with write_docs. " +
+			"The URL is public to anyone who has it. The same image gives the same URL. Needs docs-write."}, t.UploadImage)
 	mcp.AddTool(s, &mcp.Tool{Name: "comment", Annotations: w("Comment on a line"),
 		Description: "A line comment on a change, as the user. Comments only: approving and requesting changes are done by people in the web app. Needs docs-write."}, t.Comment)
 }

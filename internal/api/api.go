@@ -92,6 +92,29 @@ func (a *API) Handler() http.Handler {
 		return a.S.CommitDrafts(r.Context(), who(r), r.PathValue("set"), in)
 	})))
 
+	// Images: the body is the image itself.
+	m.HandleFunc("POST /v1/assets", func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(io.LimitReader(r.Body, 10<<20+1))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		as, err := a.S.Upload(r.Context(), who(r), data, r.Header.Get("Content-Type"), r.URL.Query().Get("alt"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 201, as)
+	})
+	m.HandleFunc("GET /v1/assets/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		as, err := a.S.GetAsset(r.Context(), r.PathValue("sha"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, as)
+	})
+
 	// Writes. Every POST takes an Idempotency-Key.
 	m.HandleFunc("POST /v1/sets/{set}/branches", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewBranch) (any, error) {
 		return a.S.StartBranch(r.Context(), who(r), r.PathValue("set"), in)

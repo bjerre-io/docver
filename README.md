@@ -46,6 +46,18 @@ it can be rebuilt from Forgejo with `docver resync`.
   Submitting a round commits the submitter's drafts first. A change lists other
   people's unsaved drafts (`unsaved_drafts`, a warning only). MCP `read_doc` takes
   `include_my_draft`.
+- **Images**: `POST /v1/assets` takes the image as the body (PNG, JPEG, WebP, GIF or SVG,
+  up to 10 MB; `?alt=` for the Markdown line). It:
+  - checks the type by its bytes;
+  - removes EXIF, XMP and IPTC from JPEGs (GPS; the orientation goes too, so rotate
+    photos first);
+  - reads width and height;
+  - stores the image once in R2 under `<sha256>.<ext>`.
+
+  It returns the fixed public URL (`ASSET_BASE_URL` + key, served by the web app)
+  and a ready `![alt](url)` line. `GET /v1/assets/{sha256}` shows which documents use
+  an image; references are refreshed on every commit through docver. Lint flags a
+  link to an image that isn't stored. Images are never deleted. MCP: `upload_image`.
 - **Acceptance** (`POST …/changes/{n}/accept {head_sha}`, web app only) checks, in order:
   - the caller is in `docs-accept`;
   - the approvals meet the policy, made on the current head, with no open request for
@@ -114,6 +126,9 @@ the bot's Sudo header, and added to `writers`. Someone without a Forgejo account
 | `FORGEJO_URL` / `FORGEJO_PUBLIC_URL` | `http://127.0.0.1:3010` / `https://git.bjerre.io` |
 | `FORGEJO_TOKEN_FILE` | `$CREDENTIALS_DIRECTORY/forgejo-token` |
 | `FORGEJO_ORG` / `FORGEJO_BOT` | `design` / `docver` |
+| `ASSET_BASE_URL` | `https://design.bjerre.io/a/` |
+| `R2_ENDPOINT` (unset: no uploads), `R2_BUCKET` | — , `docver-assets` |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | a key limited to the bucket |
 
 The bot must be a Forgejo admin. Its token needs the scopes
 `write:admin,write:issue,write:organization,write:repository,write:user`. The database role needs
