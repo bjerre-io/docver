@@ -214,6 +214,8 @@ func (s *Service) gates(ctx context.Context, c *changeRow, pr *forgejo.Pull) ([]
 var (
 	wikiLinkRe = regexp.MustCompile(`\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]`)
 	fenceRe    = regexp.MustCompile("(?ms)^(```|~~~).*?^(```|~~~)[ \t]*$")
+	// inline code spans: `x`, ``x``; a [[link]] written as code is an example, not a link
+	codeSpanRe = regexp.MustCompile("(`+)[^`]+?(`+)")
 )
 
 // frontmatter parses the leading --- block's top-level "key: value" lines.
@@ -243,7 +245,7 @@ func frontmatter(doc string) (map[string]string, bool) {
 // excepted) and any other .md file with frontmatter: they need doc_type and title, and
 // one document per doc_type. Other .md files (notes in folders) are free-form. In every
 // .md file, [[links]] must resolve inside the set (code blocks are skipped: Mermaid
-// uses [[ ]] for shapes).
+// uses [[ ]] for shapes; inline code too: `[[x]]` is an example).
 func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) {
 	tree, err := s.FJ.Tree(ctx, s.Cfg.Org, slug, ref)
 	if err != nil {
@@ -298,7 +300,7 @@ func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) 
 		for _, u := range bad {
 			problems = append(problems, fmt.Sprintf("%s: image %s isn't stored (upload it again)", p, u))
 		}
-		body := fenceRe.ReplaceAllString(f.Content, "")
+		body := codeSpanRe.ReplaceAllString(fenceRe.ReplaceAllString(f.Content, ""), "")
 		for _, m := range wikiLinkRe.FindAllStringSubmatch(body, -1) {
 			if !resolves(p, m[1]) {
 				problems = append(problems, fmt.Sprintf("%s: [[%s]] doesn't resolve", p, strings.TrimSpace(m[1])))

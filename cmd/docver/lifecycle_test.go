@@ -90,12 +90,12 @@ func TestLifecycle(t *testing.T) {
 
 	t.Run("lint finds broken links and duplicate doc types", func(t *testing.T) {
 		cur := head(change("1"))
-		bad := "---\ndoc_type: design\ntitle: Second design\n---\nSee [[nowhere]].\n\n```mermaid\nflowchart LR\n  a[[subroutine]] --> b\n```\n"
+		bad := "---\ndoc_type: design\ntitle: Second design\n---\nSee [[nowhere]]. Write `[[example]]` for a link.\n\n```mermaid\nflowchart LR\n  a[[subroutine]] --> b\n```\n"
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": cur, "message": "Bad doc",
 			"changes": []map[string]any{{"op": "put", "path": "design-2.md", "content": bad}}}), 201)
 		l := gate(change("1"), "lint")
 		d := l["detail"].(string)
-		if l["ok"] != false || !strings.Contains(d, "[[nowhere]]") || !strings.Contains(d, `doc_type "design"`) || strings.Contains(d, "subroutine") {
+		if l["ok"] != false || !strings.Contains(d, "[[nowhere]]") || !strings.Contains(d, `doc_type "design"`) || strings.Contains(d, "subroutine") || strings.Contains(d, "example") {
 			t.Fatalf("lint: %v", l)
 		}
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": head(change("1")), "message": "Drop it",
