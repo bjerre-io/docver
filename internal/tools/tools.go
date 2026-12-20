@@ -154,9 +154,27 @@ type ReadArgs struct {
 	Set  string `json:"set" jsonschema:"the doc set's slug"`
 	Path string `json:"path" jsonschema:"file path, e.g. design.md"`
 	Ref  string `json:"ref,omitempty" jsonschema:"branch, tag (accepted/7, final/1) or commit; default main"`
+	// The user's unsaved draft of the file on that branch, if any (from the web editor).
+	IncludeMyDraft bool `json:"include_my_draft,omitempty" jsonschema:"return my unsaved draft of the file on that branch instead, if I have one"`
 }
 
-func (t *Tools) ReadDoc(ctx context.Context, _ *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
+func (t *Tools) ReadDoc(ctx context.Context, req *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
+	if a.IncludeMyDraft && a.Ref != "" && a.Ref != "main" {
+		d, err := t.S.GetDraft(ctx, who(req), a.Set, a.Ref, a.Path)
+		var p *service.Problem
+		switch {
+		case err == nil && d.Content != nil:
+			head := fmt.Sprintf("<!-- %s/%s: my draft on %s (version %d, %s; started from blob %s at %s) -->\n",
+				a.Set, d.Path, d.Branch, d.Version, d.Status, d.BaseBlobSHA, d.BaseCommit)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: head + *d.Content}}}, nil, nil
+		case err == nil:
+			return result(map[string]any{"note": "my draft deletes this file", "draft": d})
+		case errors.As(err, &p) && p.Status == 404:
+			// no draft: the branch's version below
+		default:
+			return t.toolError(err)
+		}
+	}
 	f, err := t.S.File(ctx, a.Set, a.Path, a.Ref)
 	if err != nil {
 		return t.toolError(err)

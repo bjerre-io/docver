@@ -436,6 +436,8 @@ type FileOp struct {
 	From    string  `json:"from,omitempty"` // move: the old path
 	Content *string `json:"content,omitempty"`
 	BlobSHA string  `json:"blob_sha,omitempty"`
+	// New says the caller made this file: a put is a conflict if the branch has it.
+	New bool `json:"-"`
 }
 
 type NewCommit struct {
@@ -487,6 +489,11 @@ func (s *Service) Commit(ctx context.Context, who *auth.Who, slug string, in New
 	if err != nil {
 		return nil, err
 	}
+	return s.commitAs(ctx, user, trailer(who), setID, slug, msg, in)
+}
+
+// commitAs is Commit after the caller is known: autosave calls it for a draft's owner.
+func (s *Service) commitAs(ctx context.Context, user, trail string, setID int64, slug, msg string, in NewCommit) (*CommitResult, error) {
 	org := s.Cfg.Org
 	b, err := s.FJ.Branch(ctx, org, slug, in.Branch)
 	if err != nil {
@@ -531,6 +538,10 @@ func (s *Service) Commit(ctx context.Context, who *auth.Who, slug string, in New
 			}
 			if err := checkBlob(p); err != nil {
 				return nil, err
+			}
+			if op.New && headTree[p] != "" {
+				return nil, problem(409, "Conflict", fmt.Sprintf("%s was added on %s since you started it", p, in.Branch),
+					"conflict", "file-changed", "head", head, "paths", []string{p})
 			}
 			changes = append(changes, forgejo.Put(p, content, headTree[p]))
 		case "delete":
@@ -588,7 +599,7 @@ func (s *Service) Commit(ctx context.Context, who *auth.Who, slug string, in New
 				"conflict", "file-changed", "head", head, "paths", changed)
 		}
 	}
-	c, err := s.FJ.As(user).ChangeFiles(ctx, org, slug, in.Branch, msg+trailer(who), changes)
+	c, err := s.FJ.As(user).ChangeFiles(ctx, org, slug, in.Branch, msg+trail, changes)
 	if err != nil {
 		return nil, err
 	}
@@ -670,6 +681,13 @@ func (s *Service) SubmitRound(ctx context.Context, who *auth.Who, slug string, n
 	user, err := s.actor(ctx, who)
 	if err != nil {
 		return nil, err
+	}
+	// The submitter's drafts on the branch go in first, so reviewers see them.
+	if _, conflicts, err := s.commitDrafts(ctx, c.setID, slug, c.branch, user, trailer(who), "Before review round", nil); err != nil {
+		return nil, err
+	} else if len(conflicts) > 0 {
+		return nil, problem(409, "Conflict", "your drafts of these files conflict with the branch; merge them before submitting: "+strings.Join(conflicts, ", "),
+			"conflict", "file-changed", "paths", conflicts)
 	}
 	pr, err := s.FJ.Pull(ctx, s.Cfg.Org, slug, int64(number))
 	if err != nil {

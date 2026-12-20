@@ -185,6 +185,7 @@ func serve(log *slog.Logger) error {
 		log.Info("resynced", "sets", n)
 	}
 	go s.ResyncEvery(ctx, 30*time.Minute)
+	go s.AutosaveEvery(ctx, time.Minute)
 
 	issuer := env("ISSUER", "https://auth.bjerre.io/auth/v1/")
 	mux, err := newMux(ctx, log, s, config{

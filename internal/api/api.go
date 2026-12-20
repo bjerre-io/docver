@@ -45,6 +45,53 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("GET /v1/sets/{set}/changes/{n}", a.change)
 	m.HandleFunc("GET /v1/changes", a.changesAcross)
 
+	// Drafts (the caller's own). branch and path are query parameters: both may hold /.
+	m.HandleFunc("GET /v1/sets/{set}/drafts", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.Drafts(r.Context(), who(r), r.PathValue("set"), r.URL.Query().Get("branch"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("GET /v1/sets/{set}/drafts/file", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		d, err := a.S.GetDraft(r.Context(), who(r), r.PathValue("set"), q.Get("branch"), q.Get("path"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, d.Version))
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("PUT /v1/sets/{set}/drafts/file", func(w http.ResponseWriter, r *http.Request) {
+		var in service.DraftSave
+		if err := decode(r, &in); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		q := r.URL.Query()
+		d, err := a.S.SaveDraft(r.Context(), who(r), r.PathValue("set"), q.Get("branch"), q.Get("path"), r.Header.Get("If-Match"), in)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, d.Version))
+		d.Content = nil // the editor has it
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("DELETE /v1/sets/{set}/drafts/file", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if err := a.S.DiscardDraft(r.Context(), who(r), r.PathValue("set"), q.Get("branch"), q.Get("path")); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	m.HandleFunc("POST /v1/sets/{set}/drafts/commit", a.idempotent(handle(a, 201, func(r *http.Request, in service.DraftCommit) (any, error) {
+		return a.S.CommitDrafts(r.Context(), who(r), r.PathValue("set"), in)
+	})))
+
 	// Writes. Every POST takes an Idempotency-Key.
 	m.HandleFunc("POST /v1/sets/{set}/branches", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewBranch) (any, error) {
 		return a.S.StartBranch(r.Context(), who(r), r.PathValue("set"), in)
@@ -134,9 +181,13 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 		writeProblem(w, &service.Problem{Status: 500, Title: "Internal error", Detail: err.Error()})
 		return
 	}
-	sum := sha256.Sum256(b)
-	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
-	w.Header().Set("ETag", etag)
+	// A handler may have set its own ETag (a draft's version, for If-Match).
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		sum := sha256.Sum256(b)
+		etag = `"` + hex.EncodeToString(sum[:12]) + `"`
+		w.Header().Set("ETag", etag)
+	}
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if r.Method == http.MethodGet && r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)

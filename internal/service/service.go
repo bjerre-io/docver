@@ -771,6 +771,9 @@ type ChangeDetail struct {
 	// Gates: what accepting needs, in the order accept checks them (open changes only).
 	Gates      []Gate `json:"gates,omitempty"`
 	Acceptable bool   `json:"acceptable"`
+	// UnsavedDrafts: people's drafts on the branch that aren't committed (a warning
+	// for the accept dialog; it doesn't block).
+	UnsavedDrafts []Editor `json:"unsaved_drafts,omitempty"`
 }
 
 func (s *Service) GetChange(ctx context.Context, slug string, number int) (*ChangeDetail, error) {
@@ -832,6 +835,9 @@ func (s *Service) GetChange(ctx context.Context, slug string, number int) (*Chan
 		return nil, err
 	}
 	d.Acceptable = !slices.ContainsFunc(d.Gates, func(g Gate) bool { return !g.OK })
+	if d.UnsavedDrafts, err = s.unsavedDrafts(ctx, id, d.Branch); err != nil {
+		return nil, err
+	}
 	return d, nil
 }
 

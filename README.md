@@ -32,6 +32,20 @@ it can be rebuilt from Forgejo with `docver resync`.
   `…/changes/{n}`: `rounds` tags `review/N.k` at the head (new commits needed),
   `comments` adds a line comment, `reviews` records approve, request_changes or
   comment, and `abandon` closes the PR with a reason (the branch stays).
+- **Drafts** (persistent edits, per person, never on `main`):
+  - `GET …/drafts?branch=` lists my drafts, each with a status: clean, conflict,
+    unchanged or branch-gone. It also shows who else is editing the branch.
+  - `GET|PUT|DELETE …/drafts/file?branch=&path=` reads, saves or discards one draft.
+    A save takes `{content, base_commit, base_blob_sha}` plus `If-Match: <version>`;
+    a newer save from another tab makes it a 412.
+  - `POST …/drafts/commit` commits my drafts as one commit. Drafts of files the branch
+    didn't change are rebased silently; a file changed since the draft started is a
+    409 until the draft is saved again on the new version.
+
+  Autosave commits drafts idle for 10 minutes as their owner ("Autosave: …").
+  Submitting a round commits the submitter's drafts first. A change lists other
+  people's unsaved drafts (`unsaved_drafts`, a warning only). MCP `read_doc` takes
+  `include_my_draft`.
 - **Acceptance** (`POST …/changes/{n}/accept {head_sha}`, web app only) checks, in order:
   - the caller is in `docs-accept`;
   - the approvals meet the policy, made on the current head, with no open request for
