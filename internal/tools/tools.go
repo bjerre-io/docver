@@ -30,10 +30,11 @@ type Tools struct {
 
 const Instructions = "Design documents, versioned in doc sets (one per project or fix), each a Forgejo repo of Markdown files. " +
 	"Find sets with find_doc_sets (by text, design # or dev log #), then get_doc_set, list_docs and read_doc. " +
-	"Refs are branches (main holds only accepted content; work is on feature/* and fix/*), lifecycle tags " +
-	"(review/N.k, accepted/N, pqa/M, final/M) or commits. Never create a doc set without asking the user first. " +
-	"To edit: start_branch (opens a draft change), read the files, write_docs with the branch head as base_commit, " +
-	"then submit_round when a version is ready for review; comment adds line comments. " +
+	"Refs are branches, lifecycle tags (review/N.k, accepted/N, pqa/M, final/M) or commits. " +
+	"Most sets are edited in place: write_docs to branch main with main's head as base_commit. " +
+	"A set whose policy has editing \"reviewed\" takes no writes on main: start_branch (opens a draft change), " +
+	"write_docs on that branch, then submit_round when a version is ready for review; comment adds line comments. " +
+	"Never create a doc set without asking the user first. " +
 	"Approving, accepting and stage tags are done by people in the web app, not here."
 
 func who(req *mcp.CallToolRequest) *auth.Who {
@@ -297,10 +298,11 @@ type CreateArgs struct {
 	Slug     string `json:"slug" jsonschema:"repo name: lower-case letters, digits and -, 2-63 characters"`
 	DesignID int    `json:"design_id,omitempty" jsonschema:"a design number"`
 	Devlog   []int  `json:"devlog,omitempty" jsonschema:"dev log numbers"`
+	Editing  string `json:"editing,omitempty" jsonschema:"direct (default: edited in place on main) or reviewed (main only through accepted changes)"`
 }
 
 func (t *Tools) Create(ctx context.Context, req *mcp.CallToolRequest, a CreateArgs) (*mcp.CallToolResult, any, error) {
-	st, err := t.S.CreateSet(ctx, who(req), service.NewSet{Kind: a.Kind, Title: a.Title, Slug: a.Slug, DesignID: a.DesignID, Devlog: a.Devlog})
+	st, err := t.S.CreateSet(ctx, who(req), service.NewSet{Kind: a.Kind, Title: a.Title, Slug: a.Slug, DesignID: a.DesignID, Devlog: a.Devlog, Editing: a.Editing})
 	if err != nil {
 		return t.toolError(err)
 	}
@@ -347,7 +349,7 @@ type FileOpArg struct {
 
 type WriteDocsArgs struct {
 	Set        string      `json:"set" jsonschema:"the doc set's slug"`
-	Branch     string      `json:"branch" jsonschema:"feature/<slug> or fix/<slug>; never main"`
+	Branch     string      `json:"branch" jsonschema:"main (sets edited in place), or feature/<slug> or fix/<slug>"`
 	BaseCommit string      `json:"base_commit" jsonschema:"the branch head you read from (get_doc_set branches, or a previous write_docs)"`
 	Message    string      `json:"message" jsonschema:"commit message: what changed and why"`
 	Changes    []FileOpArg `json:"changes" jsonschema:"the files, all in one commit"`

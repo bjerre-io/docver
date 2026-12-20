@@ -261,9 +261,18 @@ func (c *Client) EditRepo(ctx context.Context, owner, name string, fields map[st
 // ProtectBranch lets only the listed users merge into branch, and nobody push.
 func (c *Client) ProtectBranch(ctx context.Context, owner, name, branch string, mergers []string) error {
 	return c.do(ctx, "POST", "/repos/"+esc(owner)+"/"+esc(name)+"/branch_protections", map[string]any{
-		"rule_name": branch, "enable_push": false,
+		"rule_name": branch, "enable_push": true, "enable_push_whitelist": true, "push_whitelist_usernames": mergers,
 		"enable_merge_whitelist": true, "merge_whitelist_usernames": mergers,
 		"block_on_outdated_branch": false,
+	}, nil)
+}
+
+// AllowPush lets only the listed users push to a protected branch (and merge into it).
+// Repos protected before direct editing allowed nobody to push; this updates them.
+func (c *Client) AllowPush(ctx context.Context, owner, name, branch string, users []string) error {
+	return c.do(ctx, "PATCH", "/repos/"+esc(owner)+"/"+esc(name)+"/branch_protections/"+esc(branch), map[string]any{
+		"enable_push": true, "enable_push_whitelist": true, "push_whitelist_usernames": users,
+		"enable_merge_whitelist": true, "merge_whitelist_usernames": users,
 	}, nil)
 }
 
@@ -438,6 +447,33 @@ func (c *Client) ChangeFiles(ctx context.Context, owner, name, branch, message s
 	}
 	err := c.do(ctx, "POST", "/repos/"+esc(owner)+"/"+esc(name)+"/contents", map[string]any{
 		"branch": branch, "message": message, "files": files,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &Commit{SHA: out.Commit.SHA, HTMLURL: out.Commit.HTMLURL, Message: out.Commit.Message}, nil
+}
+
+// ChangeFilesAs is ChangeFiles committed by the client's user with someone else as
+// the author: docver's bot writes main, the person who made the edit is the author.
+func (c *Client) ChangeFilesAs(ctx context.Context, owner, name, branch, message string, changes []FileChange, authorName, authorEmail string) (*Commit, error) {
+	files := make([]FileChange, len(changes))
+	for i, ch := range changes {
+		if ch.Operation != "delete" {
+			ch.Content = base64.StdEncoding.EncodeToString([]byte(ch.content))
+		}
+		files[i] = ch
+	}
+	var out struct {
+		Commit struct {
+			SHA     string `json:"sha"`
+			HTMLURL string `json:"html_url"`
+			Message string `json:"message"`
+		} `json:"commit"`
+	}
+	err := c.do(ctx, "POST", "/repos/"+esc(owner)+"/"+esc(name)+"/contents", map[string]any{
+		"branch": branch, "message": message, "files": files,
+		"author": map[string]string{"name": authorName, "email": authorEmail},
 	}, &out)
 	if err != nil {
 		return nil, err

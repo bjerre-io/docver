@@ -19,7 +19,7 @@ func TestDrafts(t *testing.T) {
 	dan := e.token(audience, "dan@example.com", "docs-write", "docs-accept")
 	eve := e.token(audience, "eve@example.com", "docs-write")
 	set := "/sets/notes"
-	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "fix", "title": "Notes", "slug": "notes"}), 201)
+	e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "fix", "title": "Notes", "slug": "notes"}), 201)
 	br := "feature/initial"
 	file := func(p string) string {
 		return set + "/drafts/file?" + url.Values{"branch": {br}, "path": {p}}.Encode()

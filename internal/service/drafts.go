@@ -66,16 +66,6 @@ func (d *Draft) status(head map[string]string) string {
 	return "clean"
 }
 
-func draftBranch(branch string) error {
-	if branch == "main" {
-		return problem(409, "Conflict", "drafts are never on main: start a branch", "conflict", "main")
-	}
-	if !branchRe.MatchString(branch) {
-		return badRequest("branch must be feature/<slug> or fix/<slug>")
-	}
-	return nil
-}
-
 const draftColumns = `branch, path, username, content, base_commit, coalesce(base_blob_sha, ''), version, updated_at`
 
 func scanDraft(row pgx.Row) (*Draft, error) {
@@ -115,7 +105,7 @@ type DraftList struct {
 // Drafts lists the caller's drafts on a branch, with their status, and who else has
 // drafts there. Content is left out (read one draft for it).
 func (s *Service) Drafts(ctx context.Context, who *auth.Who, slug, branch string) (*DraftList, error) {
-	if err := draftBranch(branch); err != nil {
+	if err := s.writableBranch(ctx, slug, branch); err != nil {
 		return nil, err
 	}
 	setID, err := s.setID(ctx, slug)
@@ -161,7 +151,7 @@ func (s *Service) Drafts(ctx context.Context, who *auth.Who, slug, branch string
 
 // GetDraft returns the caller's draft of one file, or 404.
 func (s *Service) GetDraft(ctx context.Context, who *auth.Who, slug, branch, p string) (*Draft, error) {
-	if err := draftBranch(branch); err != nil {
+	if err := s.writableBranch(ctx, slug, branch); err != nil {
 		return nil, err
 	}
 	p, err := cleanPath(p)
@@ -201,7 +191,7 @@ type DraftSave struct {
 // last saw ("" for a new draft): if another tab saved since, it is a 412 with the
 // current version, so the editor reloads instead of overwriting.
 func (s *Service) SaveDraft(ctx context.Context, who *auth.Who, slug, branch, p, ifMatch string, in DraftSave) (*Draft, error) {
-	if err := draftBranch(branch); err != nil {
+	if err := s.writableBranch(ctx, slug, branch); err != nil {
 		return nil, err
 	}
 	p, err := cleanPath(p)
@@ -256,7 +246,7 @@ func (s *Service) SaveDraft(ctx context.Context, who *auth.Who, slug, branch, p,
 
 // DiscardDraft drops the caller's draft of one file.
 func (s *Service) DiscardDraft(ctx context.Context, who *auth.Who, slug, branch, p string) error {
-	if err := draftBranch(branch); err != nil {
+	if err := s.writableBranch(ctx, slug, branch); err != nil {
 		return err
 	}
 	p, err := cleanPath(p)
@@ -294,7 +284,7 @@ type DraftCommitResult struct {
 // file changed on the branch since it started is a conflict (409 naming the paths;
 // nothing is committed); others are rebased silently.
 func (s *Service) CommitDrafts(ctx context.Context, who *auth.Who, slug string, in DraftCommit) (*DraftCommitResult, error) {
-	if err := draftBranch(in.Branch); err != nil {
+	if err := s.writableBranch(ctx, slug, in.Branch); err != nil {
 		return nil, err
 	}
 	setID, err := s.setID(ctx, slug)

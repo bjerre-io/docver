@@ -23,6 +23,49 @@ type Policy struct {
 	Approvals int  `json:"approvals"`  // approvals needed, from docs-accept
 	AllowSelf bool `json:"allow_self"` // the change's author may approve it (recorded as self-accepted)
 	Rounds    int  `json:"rounds"`     // review rounds that must have been submitted
+	// Editing: "direct" (the default) edits main in place, through docver; branches and
+	// changes are optional. "reviewed": main changes only by accepting a change.
+	Editing string `json:"editing,omitempty"`
+}
+
+const (
+	EditDirect   = "direct"
+	EditReviewed = "reviewed"
+)
+
+// editing is the set's editing mode, with its id.
+func (s *Service) editing(ctx context.Context, slug string) (int64, string, error) {
+	var id int64
+	var kind string
+	var pol []byte
+	err := s.DB.QueryRow(ctx, `select id, kind::text, policy from doc_set where slug = $1`, slug).Scan(&id, &kind, &pol)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", notFound(fmt.Sprintf("no doc set %q", slug))
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	p, err := policyFor(kind, pol)
+	return id, p.Editing, err
+}
+
+// writableBranch says whether the caller may commit or keep drafts on branch: a
+// feature or fix branch always, main only in a direct set.
+func (s *Service) writableBranch(ctx context.Context, slug, branch string) error {
+	if branch == "main" {
+		_, mode, err := s.editing(ctx, slug)
+		if err != nil {
+			return err
+		}
+		if mode != EditDirect {
+			return problem(409, "Conflict", "this set is reviewed: main only changes by accepting a change; commit to a feature or fix branch", "conflict", "main")
+		}
+		return nil
+	}
+	if !branchRe.MatchString(branch) {
+		return badRequest("branch must be main (direct sets), feature/<slug> or fix/<slug>")
+	}
+	return nil
 }
 
 func policyFor(kind string, override []byte) (Policy, error) {
@@ -40,6 +83,12 @@ func policyFor(kind string, override []byte) (Policy, error) {
 	}
 	if p.Rounds < 0 {
 		p.Rounds = 0
+	}
+	if p.Editing == "" {
+		p.Editing = EditDirect
+	}
+	if p.Editing != EditDirect && p.Editing != EditReviewed {
+		return p, fmt.Errorf(`the set's policy isn't valid: editing must be "direct" or "reviewed"`)
 	}
 	return p, nil
 }
@@ -472,13 +521,11 @@ const (
 // Commit makes one commit on a branch as the caller. base_commit is the head the
 // caller started from: if the branch moved since, the commit still goes through when
 // none of the touched files changed in between; otherwise it is a 409 naming the
-// current head and the changed paths. main is refused (only acceptance writes it).
+// current head and the changed paths. main takes commits only in a direct set (in a
+// reviewed one only acceptance writes it).
 func (s *Service) Commit(ctx context.Context, who *auth.Who, slug string, in NewCommit) (*CommitResult, error) {
-	if in.Branch == "main" {
-		return nil, problem(409, "Conflict", "main only changes by accepting a change; commit to a feature or fix branch", "conflict", "main")
-	}
-	if !branchRe.MatchString(in.Branch) {
-		return nil, badRequest("branch must be feature/<slug> or fix/<slug>")
+	if err := s.writableBranch(ctx, slug, in.Branch); err != nil {
+		return nil, err
 	}
 	msg := strings.TrimSpace(in.Message)
 	if msg == "" || len(msg) > 5000 {
@@ -608,9 +655,22 @@ func (s *Service) commitAs(ctx context.Context, user, trail string, setID int64,
 				"conflict", "file-changed", "head", head, "paths", changed)
 		}
 	}
-	c, err := s.FJ.As(user).ChangeFiles(ctx, org, slug, in.Branch, msg+trail, changes)
-	if err != nil {
-		return nil, err
+	var c *forgejo.Commit
+	if in.Branch == "main" {
+		// Only the bot may push to main: it commits, with the person as the author.
+		name, email, err := s.authorOf(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		c, err = s.FJ.ChangeFilesAs(ctx, org, slug, in.Branch, msg+trail, changes, name, email)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		c, err = s.FJ.As(user).ChangeFiles(ctx, org, slug, in.Branch, msg+trail, changes)
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := &CommitResult{Commit: c.SHA, Branch: in.Branch, URL: s.repoURL(slug) + "/commit/" + c.SHA}
 	for _, op := range in.Changes {

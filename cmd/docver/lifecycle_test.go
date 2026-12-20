@@ -21,7 +21,7 @@ func TestLifecycle(t *testing.T) {
 	eve := e.token(audience, "eve@example.com", "docs-write")                // writer only
 	set := "/sets/billing"
 
-	e.want(e.call("POST", "/sets", eve, map[string]any{"kind": "project", "title": "Billing", "slug": "billing"}), 201)
+	e.want(e.call("POST", "/sets", eve, map[string]any{"editing": "reviewed", "kind": "project", "title": "Billing", "slug": "billing"}), 201)
 
 	change := func(n string) resp {
 		t.Helper()

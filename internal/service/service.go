@@ -161,6 +161,20 @@ func (s *Service) Setup(ctx context.Context) error {
 	s.hookSecret = []byte(hexSecret)
 	s.writersTeam = writers
 	s.mu.Unlock()
+	// Direct editing: the bot pushes to main. Sets made before that allowed nobody to.
+	rows, err := s.DB.Query(ctx, `select slug from doc_set order by slug`)
+	if err != nil {
+		return err
+	}
+	slugs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, slug := range slugs {
+		if err := s.FJ.AllowPush(ctx, s.Cfg.Org, slug, "main", []string{s.Cfg.Bot}); err != nil && !forgejo.IsStatus(err, 404) {
+			return fmt.Errorf("branch protection of %s: %w", slug, err)
+		}
+	}
 	return nil
 }
 
@@ -169,6 +183,19 @@ func (s *Service) HookSecret() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hookSecret
+}
+
+// authorOf is the git author for a commit the bot makes on someone's behalf.
+func (s *Service) authorOf(ctx context.Context, user string) (string, string, error) {
+	u, err := s.FJ.User(ctx, user)
+	if err != nil {
+		return "", "", err
+	}
+	email := u.Email
+	if email == "" {
+		email = user + "@noreply." + strings.TrimPrefix(strings.TrimPrefix(s.Cfg.PublicForgejo, "https://"), "http://")
+	}
+	return user, email, nil
 }
 
 // actor returns the Forgejo username to act as for a write, after checking that the
@@ -268,6 +295,9 @@ type NewSet struct {
 	DesignID int    `json:"design_id,omitempty"`
 	Design   []int  `json:"design,omitempty"`
 	Devlog   []int  `json:"devlog,omitempty"`
+	// Editing: "direct" (default): the templates go on main and the set is edited in
+	// place. "reviewed": they go on feature/initial as change 1, accepted into main.
+	Editing string `json:"editing,omitempty"`
 }
 
 func cleanIDs(xs []int, what string) ([]int, error) {
@@ -304,9 +334,11 @@ func isUnique(err error) bool {
 	return errors.As(err, &pe) && pe.Code == "23505"
 }
 
-// CreateSet makes the repo design/<slug> with a README on main, protects main and the
-// lifecycle tags, sets the topics, puts the kind's templates on feature/initial as the
-// caller and opens change 1 for them, so accepting change 1 is the first baseline.
+// CreateSet makes the repo design/<slug> with a README on main, protects main (only the
+// bot pushes or merges) and the lifecycle tags, and sets the topics. A direct set gets
+// the kind's templates on main, committed by the bot with the caller as author. A
+// reviewed set gets them on feature/initial as the caller, with change 1 open, so
+// accepting change 1 is the first baseline.
 // The database rows are committed only if every Forgejo step worked; otherwise the
 // repo is deleted again.
 func (s *Service) CreateSet(ctx context.Context, who *auth.Who, in NewSet) (*Set, error) {
@@ -320,6 +352,12 @@ func (s *Service) CreateSet(ctx context.Context, who *auth.Who, in NewSet) (*Set
 	}
 	if in.Title == "" || len(in.Title) > 200 {
 		return nil, badRequest("title: 1-200 characters")
+	}
+	if in.Editing == "" {
+		in.Editing = EditDirect
+	}
+	if in.Editing != EditDirect && in.Editing != EditReviewed {
+		return nil, badRequest(`editing must be "direct" or "reviewed"`)
 	}
 	if in.DesignID != 0 {
 		in.Design = append(in.Design, in.DesignID)
@@ -348,8 +386,12 @@ func (s *Service) CreateSet(ctx context.Context, who *auth.Who, in NewSet) (*Set
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	var setID int64
-	err = tx.QueryRow(ctx, `insert into doc_set (slug, kind, title, template, created_by) values ($1, $2, $3, $4, $5) returning id`,
-		in.Slug, in.Kind, in.Title, template, user).Scan(&setID)
+	policy := []byte(`{}`)
+	if in.Editing == EditReviewed {
+		policy = []byte(`{"editing":"reviewed"}`)
+	}
+	err = tx.QueryRow(ctx, `insert into doc_set (slug, kind, title, template, created_by, policy) values ($1, $2, $3, $4, $5, $6) returning id`,
+		in.Slug, in.Kind, in.Title, template, user, policy).Scan(&setID)
 	if isUnique(err) {
 		return nil, problem(409, "Conflict", fmt.Sprintf("a doc set %q exists", in.Slug), "conflict", "slug")
 	}
@@ -386,13 +428,29 @@ func (s *Service) CreateSet(ctx context.Context, who *auth.Who, in NewSet) (*Set
 	if err := fj.SetTopics(ctx, org, in.Slug, topics(in.Kind, ids)); err != nil {
 		return nil, fmt.Errorf("topics: %w", err)
 	}
-	as := fj.As(user)
-	if _, err := as.CreateBranch(ctx, org, in.Slug, "feature/initial", "main"); err != nil {
-		return nil, fmt.Errorf("branch feature/initial: %w", err)
-	}
 	var changes []forgejo.FileChange
 	for _, p := range sortedKeys(docs) {
 		changes = append(changes, forgejo.Put(p, docs[p], ""))
+	}
+	if in.Editing == EditDirect {
+		// Edited in place: the templates go straight on main, the caller as author.
+		name, email, err := s.authorOf(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fj.ChangeFilesAs(ctx, org, in.Slug, "main", "Create from template "+template+trailer(who), changes, name, email); err != nil {
+			return nil, fmt.Errorf("template commit: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		ok = true
+		s.Log.Info("created doc set", "set", in.Slug, "kind", in.Kind, "editing", in.Editing, "by", user)
+		return s.GetSet(ctx, in.Slug)
+	}
+	as := fj.As(user)
+	if _, err := as.CreateBranch(ctx, org, in.Slug, "feature/initial", "main"); err != nil {
+		return nil, fmt.Errorf("branch feature/initial: %w", err)
 	}
 	commit, err := as.ChangeFiles(ctx, org, in.Slug, "feature/initial", "Create from template "+template+trailer(who), changes)
 	if err != nil {

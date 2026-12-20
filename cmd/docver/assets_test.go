@@ -89,7 +89,7 @@ func TestAssets(t *testing.T) {
 	})
 
 	t.Run("references and lint", func(t *testing.T) {
-		e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "fix", "title": "Pics", "slug": "pics"}), 201)
+		e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "fix", "title": "Pics", "slug": "pics"}), 201)
 		head := func() string {
 			b, _ := e.bot.Branch(ctx, "design", "pics", "feature/initial")
 			return b.Commit.ID

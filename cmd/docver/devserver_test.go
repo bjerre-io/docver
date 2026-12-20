@@ -38,7 +38,9 @@ func TestDevServer(t *testing.T) {
 	e.s.Cfg.AssetBase = "http://localhost:5173/a/"
 
 	dan := e.token(audience, "dan@example.com", "docs", "docs-write", "docs-accept")
-	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Demo project", "slug": "demo", "design": []int{142}}), 201)
+	e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "project", "title": "Demo project", "slug": "demo", "design": []int{142}}), 201)
+	// A set edited in place (direct): main is the document.
+	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Library", "slug": "library"}), 201)
 
 	info := map[string]string{
 		"api":   e.srv.URL + "/docver/api",

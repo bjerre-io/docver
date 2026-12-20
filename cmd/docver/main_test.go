@@ -183,7 +183,7 @@ func TestDocver(t *testing.T) {
 		}
 	})
 
-	newSet := map[string]any{"kind": "project", "title": "Payments: retry", "slug": "payments-retry", "design_id": 142, "devlog": []int{881}}
+	newSet := map[string]any{"editing": "reviewed", "kind": "project", "title": "Payments: retry", "slug": "payments-retry", "design_id": 142, "devlog": []int{881}}
 
 	t.Run("create needs docs-write and a Forgejo account", func(t *testing.T) {
 		r := e.want(e.call("POST", "/sets", reader, newSet), 403)
@@ -194,8 +194,8 @@ func TestDocver(t *testing.T) {
 		if r.body["gate"] != "forgejo-account" {
 			t.Fatalf("gate: %s", r.raw)
 		}
-		e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "essay", "title": "x", "slug": "xx"}), 400)
-		e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "fix", "title": "x", "slug": "Bad Slug"}), 400)
+		e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "essay", "title": "x", "slug": "xx"}), 400)
+		e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "fix", "title": "x", "slug": "Bad Slug"}), 400)
 	})
 
 	t.Run("create a set", func(t *testing.T) {
@@ -283,7 +283,7 @@ func TestDocver(t *testing.T) {
 		}
 		// eve isn't in the writers team yet; her first write adds her. A dev log # can
 		// be on several sets.
-		e.want(e.call("POST", "/sets", eve, map[string]any{"kind": "fix", "title": "Retry storm", "slug": "retry-storm", "devlog": []int{881, 903}}), 201)
+		e.want(e.call("POST", "/sets", eve, map[string]any{"editing": "reviewed", "kind": "fix", "title": "Retry storm", "slug": "retry-storm", "devlog": []int{881, 903}}), 201)
 		r = e.want(e.call("GET", "/lookup?devlog=881", reader, nil), 200)
 		if n := len(r.body["sets"].([]any)); n != 2 {
 			t.Fatalf("two sets for 881: %s", r.raw)
@@ -444,7 +444,7 @@ func TestDocver(t *testing.T) {
 		if isErr {
 			t.Fatalf("create via MCP: %s", out)
 		}
-		cs, err := e.bot.Commits(ctx, "design", "via-mcp", "feature/initial", "", 1)
+		cs, err := e.bot.Commits(ctx, "design", "via-mcp", "main", "", 1) // edited in place: the template is on main
 		if err != nil || !strings.Contains(cs[0].Message, "Via: mcp (test-client)") {
 			t.Fatalf("MCP trailer: %v %v", cs, err)
 		}
