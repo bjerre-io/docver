@@ -28,6 +28,49 @@ type API struct {
 }
 
 // Handler serves the routes below the prefix (strip it first): /v1/...
+// SharedHandler serves share links: no sign-in, the token in the path is the
+// permission (one document: read it, read and add comments as a named guest).
+func (a *API) SharedHandler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /v1/shared/{token}", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.SharedDoc(r.Context(), r.PathValue("token"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("GET /v1/shared/{token}/comments", func(w http.ResponseWriter, r *http.Request) {
+		ts, err := a.S.SharedThreads(r.Context(), r.PathValue("token"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"threads": ts})
+	})
+	m.HandleFunc("POST /v1/shared/{token}/comments", handle(a, 201, func(r *http.Request, in struct {
+		Name string `json:"name"`
+		service.NewThread
+	}) (any, error) {
+		return a.S.SharedComment(r.Context(), r.PathValue("token"), in.Name, in.NewThread)
+	}))
+	m.HandleFunc("POST /v1/shared/{token}/comments/{id}/replies", handle(a, 201, func(r *http.Request, in struct {
+		Name string `json:"name"`
+		Body string `json:"body"`
+	}) (any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return nil, &service.Problem{Status: 400, Title: "Bad request", Detail: "thread id"}
+		}
+		return a.S.SharedReply(r.Context(), r.PathValue("token"), in.Name, id, service.NewReply{Body: in.Body})
+	}))
+	// Guests send a name and a comment: no need for more than 64 KiB.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		m.ServeHTTP(w, r)
+	})
+}
+
 func (a *API) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /v1/sets", a.listSets)
@@ -78,6 +121,32 @@ func (a *API) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, r, 200, map[string]any{"spec": c})
+	})
+	m.HandleFunc("POST /v1/sets/{set}/shares", handle(a, 201, func(r *http.Request, in struct {
+		Path string `json:"path"`
+		Days int    `json:"days"`
+	}) (any, error) {
+		return a.S.CreateShare(r.Context(), who(r), r.PathValue("set"), in.Path, in.Days)
+	}))
+	m.HandleFunc("GET /v1/sets/{set}/shares", func(w http.ResponseWriter, r *http.Request) {
+		sh, err := a.S.Shares(r.Context(), r.PathValue("set"), r.URL.Query().Get("path"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"shares": sh})
+	})
+	m.HandleFunc("POST /v1/shares/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			a.fail(w, r, &service.Problem{Status: 400, Title: "Bad request", Detail: "link id"})
+			return
+		}
+		if err := a.S.RevokeShare(r.Context(), who(r), id); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"revoked": id})
 	})
 	m.HandleFunc("GET /v1/comments", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

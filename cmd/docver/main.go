@@ -324,5 +324,7 @@ func newMux(ctx context.Context, log *slog.Logger, s *service.Service, cfg confi
 	mux.HandleFunc("GET "+p+"/health", health)
 	a := &api.API{S: s, Log: log}
 	mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
+	// Share links work without signing in (api-auth lets this path through).
+	mux.Handle(p+"/v1/shared/", http.StripPrefix(p, a.SharedHandler()))
 	return mux, nil
 }
