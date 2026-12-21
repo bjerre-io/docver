@@ -29,7 +29,8 @@ type Tools struct {
 }
 
 const Instructions = "Design documents, versioned in doc sets (one per project or fix), each a Forgejo repo of Markdown files. " +
-	"Find sets with find_doc_sets (by text, design # or dev log #), then get_doc_set, list_docs and read_doc. " +
+	"Find documents with search (across sets: kind, title, summary) and backlinks; find sets with find_doc_sets " +
+	"(by text, design # or dev log #), then get_doc_set, list_docs and read_doc. " +
 	"Refs are branches, lifecycle tags (review/N.k, accepted/N, pqa/M, final/M) or commits. " +
 	"Most sets are edited in place: write_docs to branch main with main's head as base_commit. " +
 	"A set whose policy has editing \"reviewed\" takes no writes on main: start_branch (opens a draft change), " +
@@ -416,8 +417,40 @@ func (t *Tools) UploadImage(ctx context.Context, req *mcp.CallToolRequest, a Upl
 	return result(as)
 }
 
+type SearchArgs struct {
+	Q      string `json:"q,omitempty" jsonschema:"words to find in titles, summaries and paths"`
+	Kind   string `json:"kind,omitempty" jsonschema:"a doc_type, e.g. design, qa, research, note"`
+	Set    string `json:"set,omitempty" jsonschema:"only this doc set"`
+	Status string `json:"status,omitempty" jsonschema:"draft or curated"`
+}
+
+func (t *Tools) Search(ctx context.Context, req *mcp.CallToolRequest, a SearchArgs) (*mcp.CallToolResult, any, error) {
+	docs, err := t.S.Docs(ctx, service.DocQuery{Q: a.Q, Kind: a.Kind, Set: a.Set, Status: a.Status, Limit: 50})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"docs": docs})
+}
+
+type BacklinksArgs struct {
+	Set  string `json:"set" jsonschema:"the doc set's slug"`
+	Path string `json:"path" jsonschema:"the document's path, e.g. design.md"`
+}
+
+func (t *Tools) Backlinks(ctx context.Context, req *mcp.CallToolRequest, a BacklinksArgs) (*mcp.CallToolResult, any, error) {
+	bl, err := t.S.Backlinks(ctx, a.Set, a.Path)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"backlinks": bl})
+}
+
 // Register adds every tool. Write tools check docs-write themselves (the service does).
 func (t *Tools) Register(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: ro("Search the library"),
+		Description: "Find documents across all doc sets (main) by words, kind (design, qa, research, note...), set or status (draft, curated). Returns set, path, kind, title, status and a one-line summary."}, t.Search)
+	mcp.AddTool(s, &mcp.Tool{Name: "backlinks", Annotations: ro("Documents linking here"),
+		Description: "The documents (in any set) whose [[links]] point at this one, with the section each link is in."}, t.Backlinks)
 	mcp.AddTool(s, &mcp.Tool{Name: "find_doc_sets", Annotations: ro("Find doc sets"),
 		Description: "Search doc sets by text, kind, stage, design # or dev log #. A number nobody carries returns no sets and a hint for create_doc_set: ask the user before creating one."}, t.Find)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_doc_set", Annotations: ro("Get a doc set"),

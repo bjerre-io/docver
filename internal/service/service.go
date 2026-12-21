@@ -446,6 +446,7 @@ func (s *Service) CreateSet(ctx context.Context, who *auth.Who, in NewSet) (*Set
 		}
 		ok = true
 		s.Log.Info("created doc set", "set", in.Slug, "kind", in.Kind, "editing", in.Editing, "by", user)
+		s.reindexSlug(ctx, in.Slug)
 		return s.GetSet(ctx, in.Slug)
 	}
 	as := fj.As(user)

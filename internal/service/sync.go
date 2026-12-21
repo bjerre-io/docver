@@ -69,6 +69,8 @@ func (s *Service) Hook(ctx context.Context, event string, body []byte) error {
 	// Forgejo 17 sends full ref names (refs/tags/review/1.1); older ones the short name.
 	tag := strings.TrimPrefix(p.Ref, "refs/tags/")
 	switch {
+	case event == "push" && (p.Ref == "refs/heads/main" || p.Ref == "main"):
+		return s.Reindex(ctx, id, p.Repo.Name)
 	case event == "create" && p.RefType == "tag":
 		return s.recordTag(ctx, id, tag, p.SHA, p.Sender.Login, "", false)
 	case event == "delete" && p.RefType == "tag" && lifecycleRe.MatchString(tag):
@@ -239,6 +241,9 @@ func (s *Service) Resync(ctx context.Context, slug string) (int, error) {
 			}); err != nil {
 				return 0, err
 			}
+		}
+		if err := s.Reindex(ctx, st.id, st.slug); err != nil {
+			return 0, err
 		}
 		tags, err := s.FJ.Tags(ctx, s.Cfg.Org, st.slug)
 		if err != nil {

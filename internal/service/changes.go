@@ -673,6 +673,12 @@ func (s *Service) commitAs(ctx context.Context, user, trail string, setID int64,
 		}
 	}
 	out := &CommitResult{Commit: c.SHA, Branch: in.Branch, URL: s.repoURL(slug) + "/commit/" + c.SHA}
+	if in.Branch == "main" {
+		// The push webhook does it too; doing it here makes the library current at once.
+		if err := s.Reindex(ctx, setID, slug); err != nil {
+			s.Log.Error("library index", "set", slug, "err", err)
+		}
+	}
 	for _, op := range in.Changes {
 		switch op.Op {
 		case "delete":
@@ -1060,6 +1066,7 @@ func (s *Service) Accept(ctx context.Context, who *auth.Who, slug string, number
 		return nil, err
 	}
 	s.Log.Info("accepted change", "set", slug, "change", number, "by", user, "merge", merge)
+	s.reindexSlug(ctx, slug)
 	return &Accepted{MergeCommit: merge, Tag: tag, AcceptedBy: user, Approvers: approvers, SelfAccepted: self,
 		Stage: stage, URL: s.repoURL(slug) + "/src/tag/" + tag}, nil
 }

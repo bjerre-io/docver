@@ -35,6 +35,24 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("GET /v1/sets/{set}", a.getSet)
 	m.HandleFunc("PATCH /v1/sets/{set}", a.patchSet)
 	m.HandleFunc("GET /v1/lookup", a.lookup)
+	m.HandleFunc("GET /v1/docs", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		docs, err := a.S.Docs(r.Context(), service.DocQuery{Q: q.Get("q"), Kind: q.Get("kind"), Set: q.Get("set"), Status: q.Get("status"), Limit: limit})
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"docs": docs})
+	})
+	m.HandleFunc("GET /v1/sets/{set}/backlinks", func(w http.ResponseWriter, r *http.Request) {
+		bl, err := a.S.Backlinks(r.Context(), r.PathValue("set"), r.URL.Query().Get("path"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"backlinks": bl})
+	})
 	m.HandleFunc("GET /v1/sets/{set}/timeline", a.timeline)
 	m.HandleFunc("GET /v1/sets/{set}/branches", a.branches)
 	m.HandleFunc("GET /v1/sets/{set}/tree", a.tree)
