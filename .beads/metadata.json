@@ -1,0 +1,10 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_server_host": "10.42.0.3",
+  "dolt_server_port": 3307,
+  "dolt_server_user": "dan",
+  "dolt_database": "docver",
+  "project_id": "e2463533-6e35-4d0f-8c66-92982526106c"
+}
