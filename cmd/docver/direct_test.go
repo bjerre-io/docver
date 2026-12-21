@@ -146,4 +146,23 @@ func TestDirectEditing(t *testing.T) {
 		e.want(e.call("POST", set+"/commits", dan, map[string]any{"branch": "main", "base_commit": head(), "message": "After setup",
 			"changes": []map[string]any{{"op": "put", "path": "notes/after.md", "content": "ok\n"}}}), 201)
 	})
+
+	t.Run("setup adopts a direct set's open first change into main", func(t *testing.T) {
+		// A set made before editing in place: its documents are on feature/initial.
+		if _, err := e.s.DB.Exec(ctx, `update doc_set set policy = '{}' where slug = 'signed'`); err != nil {
+			t.Fatal(err)
+		}
+		e.want(e.call("GET", "/sets/signed/files/problem.md?ref=main", dan, nil), 404)
+		if err := e.s.Setup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.want(e.call("GET", "/sets/signed/files/problem.md?ref=main", dan, nil), 200)
+		if r := e.want(e.call("GET", "/sets/signed/changes/1", dan, nil), 200); r.body["state"] != "accepted" {
+			t.Fatalf("change 1: %s", r.raw)
+		}
+		// Once is enough: setup again changes nothing.
+		if err := e.s.Setup(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

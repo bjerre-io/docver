@@ -174,6 +174,9 @@ func (s *Service) Setup(ctx context.Context) error {
 		if err := s.FJ.AllowPush(ctx, s.Cfg.Org, slug, "main", []string{s.Cfg.Bot}); err != nil && !forgejo.IsStatus(err, 404) {
 			return fmt.Errorf("branch protection of %s: %w", slug, err)
 		}
+		if err := s.adoptInitial(ctx, slug); err != nil {
+			s.Log.Error("adopt the first change", "set", slug, "err", err)
+		}
 	}
 	return nil
 }

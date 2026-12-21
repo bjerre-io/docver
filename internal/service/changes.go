@@ -1071,6 +1071,57 @@ func (s *Service) Accept(ctx context.Context, who *auth.Who, slug string, number
 		Stage: stage, URL: s.repoURL(slug) + "/src/tag/" + tag}, nil
 }
 
+// adoptInitial brings an edit-in-place set's content onto main. Sets made before
+// editing in place started with their documents on feature/initial (fix/initial for
+// fixes), under change 1;
+// once main is the set that is edited and shown, content left there looks lost. So for
+// a direct set whose change 1 is still open, the bot merges it into main (no review or
+// lint gate: in a direct set main is edited freely) and records it as accepted by the
+// person who opened it.
+func (s *Service) adoptInitial(ctx context.Context, slug string) error {
+	if _, ed, err := s.editing(ctx, slug); err != nil || ed != EditDirect {
+		return err
+	}
+	c, err := s.loadChange(ctx, slug, 1)
+	if err != nil {
+		var p *Problem
+		if errors.As(err, &p) && p.Status == 404 {
+			return nil
+		}
+		return err
+	}
+	if c.mustBeOpen() != nil || !strings.HasSuffix(c.branch, "/initial") {
+		return nil
+	}
+	pr, err := s.settledPull(ctx, slug, 1, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	msg := fmt.Sprintf("Accepted-by: %s\nSelf-accepted: yes\nAdopted: the set is edited in place\nChange: #1", c.openedBy)
+	merge, err := s.FJ.SquashMerge(ctx, s.Cfg.Org, slug, 1, pr.Head.SHA, c.title+" (#1)", msg)
+	if err != nil {
+		return fmt.Errorf("merge: %w", err)
+	}
+	const tag = "accepted/1"
+	note := "adopted into main: the set is edited in place"
+	if _, err := s.FJ.CreateTag(ctx, s.Cfg.Org, slug, tag, merge, "Change 1 "+note); err != nil {
+		return fmt.Errorf("tag %s (the merge %s is done): %w", tag, merge, err)
+	}
+	if _, err := s.DB.Exec(ctx, `insert into acceptance (doc_set_id, number, accepted_by, approvers, self_accepted, head_sha, merge_sha)
+		values ($1, 1, $2, '{}', true, $3, $4) on conflict do nothing`, c.setID, c.openedBy, pr.Head.SHA, merge); err != nil {
+		return err
+	}
+	if err := s.setState(ctx, c, "accepted", pr.Head.SHA); err != nil {
+		return err
+	}
+	if err := s.recordTag(ctx, c.setID, tag, merge, c.openedBy, note, true); err != nil {
+		return err
+	}
+	s.Log.Info("adopted the first change into main", "set", slug, "merge", merge)
+	s.reindexSlug(ctx, slug)
+	return nil
+}
+
 // Abandon closes a change's pull request with the reason. The branch stays.
 func (s *Service) Abandon(ctx context.Context, who *auth.Who, slug string, number int, reason string) (*ChangeDetail, error) {
 	reason = strings.TrimSpace(reason)

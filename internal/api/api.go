@@ -45,6 +45,35 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, map[string]any{"docs": docs})
 	})
+	m.HandleFunc("GET /v1/comments", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		ts, err := a.S.Threads(r.Context(), service.CommentQuery{Set: q.Get("set"), Path: q.Get("path"), Open: q.Get("open") == "true", Limit: limit})
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"threads": ts})
+	})
+	m.HandleFunc("POST /v1/sets/{set}/comments", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewThread) (any, error) {
+		return a.S.StartThread(r.Context(), who(r), r.PathValue("set"), in)
+	})))
+	m.HandleFunc("POST /v1/comments/{id}/replies", a.idempotent(handle(a, 201, func(r *http.Request, in service.NewReply) (any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return nil, &service.Problem{Status: 400, Title: "Bad request", Detail: "comment id"}
+		}
+		return a.S.Reply(r.Context(), who(r), id, in)
+	})))
+	m.HandleFunc("POST /v1/comments/{id}/resolve", handle(a, 200, func(r *http.Request, in struct {
+		Resolved *bool `json:"resolved"`
+	}) (any, error) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			return nil, &service.Problem{Status: 400, Title: "Bad request", Detail: "comment id"}
+		}
+		return a.S.Resolve(r.Context(), who(r), id, in.Resolved == nil || *in.Resolved)
+	}))
 	m.HandleFunc("GET /v1/sets/{set}/backlinks", func(w http.ResponseWriter, r *http.Request) {
 		bl, err := a.S.Backlinks(r.Context(), r.PathValue("set"), r.URL.Query().Get("path"))
 		if err != nil {

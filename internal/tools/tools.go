@@ -250,7 +250,7 @@ func (t *Tools) ListChanges(ctx context.Context, req *mcp.CallToolRequest, a Lis
 }
 
 type QueryArgs struct {
-	SQL string `json:"sql" jsonschema:"one read-only SELECT over the docs tables (doc_set, external_id, change, review_round, acceptance, lifecycle_event, draft, asset, asset_ref)"`
+	SQL string `json:"sql" jsonschema:"one read-only SELECT over the docs tables (doc_set, external_id, change, review_round, acceptance, lifecycle_event, draft, asset, asset_ref, doc, doc_link, doc_index, comment)"`
 }
 
 // Query runs one statement as docs_read (SELECT only) in a read-only transaction.
@@ -445,12 +445,75 @@ func (t *Tools) Backlinks(ctx context.Context, req *mcp.CallToolRequest, a Backl
 	return result(map[string]any{"backlinks": bl})
 }
 
+type ListCommentsArgs struct {
+	Set  string `json:"set,omitempty" jsonschema:"only this doc set"`
+	Path string `json:"path,omitempty" jsonschema:"only this document (with set)"`
+	Open bool   `json:"open,omitempty" jsonschema:"only unresolved threads"`
+}
+
+func (t *Tools) ListComments(ctx context.Context, req *mcp.CallToolRequest, a ListCommentsArgs) (*mcp.CallToolResult, any, error) {
+	ts, err := t.S.Threads(ctx, service.CommentQuery{Set: a.Set, Path: a.Path, Open: a.Open, Limit: 100})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"threads": ts})
+}
+
+type CommentDocArgs struct {
+	Set   string `json:"set" jsonschema:"the doc set's slug"`
+	Path  string `json:"path" jsonschema:"the document, e.g. design.md"`
+	Quote string `json:"quote,omitempty" jsonschema:"the exact text commented on, as it reads in the formatted document (no Markdown marks); empty comments on the whole document"`
+	Body  string `json:"body" jsonschema:"the comment (Markdown)"`
+}
+
+func (t *Tools) CommentDoc(ctx context.Context, req *mcp.CallToolRequest, a CommentDocArgs) (*mcp.CallToolResult, any, error) {
+	th, err := t.S.StartThread(ctx, who(req), a.Set, service.NewThread{Path: a.Path, Quote: a.Quote, Body: a.Body})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(th)
+}
+
+type ReplyCommentArgs struct {
+	Thread int64  `json:"thread" jsonschema:"the thread's id (from list_comments)"`
+	Body   string `json:"body" jsonschema:"the reply (Markdown)"`
+}
+
+func (t *Tools) ReplyComment(ctx context.Context, req *mcp.CallToolRequest, a ReplyCommentArgs) (*mcp.CallToolResult, any, error) {
+	th, err := t.S.Reply(ctx, who(req), a.Thread, service.NewReply{Body: a.Body})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(th)
+}
+
+type ResolveCommentArgs struct {
+	Thread int64 `json:"thread" jsonschema:"the thread's id"`
+	Reopen bool  `json:"reopen,omitempty" jsonschema:"reopen a resolved thread instead"`
+}
+
+func (t *Tools) ResolveComment(ctx context.Context, req *mcp.CallToolRequest, a ResolveCommentArgs) (*mcp.CallToolResult, any, error) {
+	th, err := t.S.Resolve(ctx, who(req), a.Thread, !a.Reopen)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(th)
+}
+
 // Register adds every tool. Write tools check docs-write themselves (the service does).
 func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: ro("Search the library"),
 		Description: "Find documents across all doc sets (main) by words, kind (design, qa, research, note...), set or status (draft, curated). Returns set, path, kind, title, status and a one-line summary."}, t.Search)
 	mcp.AddTool(s, &mcp.Tool{Name: "backlinks", Annotations: ro("Documents linking here"),
 		Description: "The documents (in any set) whose [[links]] point at this one, with the section each link is in."}, t.Backlinks)
+	mcp.AddTool(s, &mcp.Tool{Name: "list_comments", Annotations: ro("List comments on documents"),
+		Description: "Comment threads on documents (anchored to quoted text), with replies: of one document, a set, or all; open ones only if asked. Guest comments come from share links."}, t.ListComments)
+	mcp.AddTool(s, &mcp.Tool{Name: "comment_on_doc", Annotations: w("Comment on a document"),
+		Description: "Start a comment thread on a document, on a quoted passage (exact text as it reads formatted) or the whole document."}, t.CommentDoc)
+	mcp.AddTool(s, &mcp.Tool{Name: "reply_comment", Annotations: w("Reply to a comment"),
+		Description: "Reply in a comment thread; a resolved thread reopens."}, t.ReplyComment)
+	mcp.AddTool(s, &mcp.Tool{Name: "resolve_comment", Annotations: w("Resolve a comment thread"),
+		Description: "Mark a thread resolved (e.g. after editing the document to address it), or reopen it."}, t.ResolveComment)
 	mcp.AddTool(s, &mcp.Tool{Name: "find_doc_sets", Annotations: ro("Find doc sets"),
 		Description: "Search doc sets by text, kind, stage, design # or dev log #. A number nobody carries returns no sets and a hint for create_doc_set: ask the user before creating one."}, t.Find)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_doc_set", Annotations: ro("Get a doc set"),
