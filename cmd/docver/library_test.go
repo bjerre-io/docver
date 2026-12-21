@@ -61,7 +61,7 @@ func TestLibrary(t *testing.T) {
 	research := "---\ntitle: Payment providers\n---\n## Question\n\nWhich provider?\n\nWrite `[[nowhere]]` to link.\n\n```\n[[not-a-link]]\n```\n"
 	e.want(e.call("POST", "/sets/shop/commits", dan, map[string]any{"branch": "main", "base_commit": head("shop"), "message": "Library",
 		"changes": []map[string]any{
-			{"op": "put", "path": "design.md", "content": design, "blob_sha": blob("shop", "design.md")},
+			{"op": "put", "path": "spec/design.md", "content": design, "blob_sha": blob("shop", "spec/design.md")},
 			{"op": "put", "path": "qa/checkout.md", "content": qa},
 			{"op": "put", "path": "research/payments.md", "content": research},
 		}}), 201)
@@ -70,9 +70,9 @@ func TestLibrary(t *testing.T) {
 
 	t.Run("documents, kinds and summaries", func(t *testing.T) {
 		all := docs("?set=shop")
-		d := find(all, "shop", "design.md")
+		d := find(all, "shop", "spec/design.md")
 		if d == nil || d.Kind != "design" || d.Title != "Shop design" || d.Status != "curated" || d.Summary != "How the shop takes orders and ships them." {
-			t.Fatalf("design.md: %+v", d)
+			t.Fatalf("spec/design.md: %+v", d)
 		}
 		q := find(all, "shop", "qa/checkout.md")
 		if q == nil || q.Kind != "qa" || q.Title != "Checkout QA" || q.Status != "draft" || !strings.HasPrefix(q.Summary, "Steps to verify design end to end") {
@@ -97,16 +97,16 @@ func TestLibrary(t *testing.T) {
 	})
 
 	t.Run("backlinks", func(t *testing.T) {
-		// overview.md (from the template) links to design too.
-		bl := backlinks("shop", "design.md")
-		if len(bl) != 3 || find(bl, "shop", "overview.md") == nil {
-			t.Fatalf("backlinks of design.md: %+v", bl)
+		// spec/overview.md (from the template) links to design too.
+		bl := backlinks("shop", "spec/design.md")
+		if len(bl) != 3 || find(bl, "shop", "spec/overview.md") == nil {
+			t.Fatalf("backlinks of spec/design.md: %+v", bl)
 		}
 		q, f := find(bl, "shop", "qa/checkout.md"), find(bl, "fleet", "notes/shop.md")
 		if q == nil || q.TargetHeading != "Checkout" || q.Heading != "Checkout QA" || f == nil || f.TargetHeading != "Checkout" {
 			t.Fatalf("backlinks: %+v", bl)
 		}
-		if bl := backlinks("shop", "research/payments.md"); len(bl) != 1 || bl[0].Path != "design.md" || bl[0].Heading != "Checkout" {
+		if bl := backlinks("shop", "research/payments.md"); len(bl) != 1 || bl[0].Path != "spec/design.md" || bl[0].Heading != "Checkout" {
 			t.Fatalf("backlinks of payments: %+v", bl)
 		}
 		var n int
@@ -122,7 +122,7 @@ func TestLibrary(t *testing.T) {
 		if find(docs("?set=shop"), "shop", "qa/checkout.md") != nil {
 			t.Fatal("deleted document still indexed")
 		}
-		if bl := backlinks("shop", "design.md"); len(bl) != 2 || find(bl, "shop", "qa/checkout.md") != nil {
+		if bl := backlinks("shop", "spec/design.md"); len(bl) != 2 || find(bl, "shop", "qa/checkout.md") != nil {
 			t.Fatalf("backlinks after delete: %+v", bl)
 		}
 		// Rebuilt from scratch, the index is the same.
@@ -155,7 +155,7 @@ func TestLibrary(t *testing.T) {
 		if isErr || !strings.Contains(out, "research/payments.md") {
 			t.Fatalf("search: %s", out)
 		}
-		out, isErr = text(s.CallTool(ctx, &mcp.CallToolParams{Name: "backlinks", Arguments: map[string]any{"set": "shop", "path": "design.md"}}))
+		out, isErr = text(s.CallTool(ctx, &mcp.CallToolParams{Name: "backlinks", Arguments: map[string]any{"set": "shop", "path": "spec/design.md"}}))
 		if isErr || !strings.Contains(out, "notes/shop.md") {
 			t.Fatalf("backlinks: %s", out)
 		}

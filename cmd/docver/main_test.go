@@ -223,15 +223,15 @@ func TestDocver(t *testing.T) {
 		for _, f := range tree.body["files"].([]any) {
 			paths = append(paths, f.(map[string]any)["path"].(string))
 		}
-		for _, p := range []string{"README.md", "design.md", "overview.md", "requirements.md", "test-plan.md"} {
+		for _, p := range []string{"README.md", "spec/design.md", "spec/overview.md", "spec/requirements.md", "qa/test-plan.md"} {
 			if !slices.Contains(paths, p) {
 				t.Fatalf("feature/initial lacks %s: %v", p, paths)
 			}
 		}
-		f := e.want(e.call("GET", "/sets/payments-retry/files/overview.md?ref=feature/initial", reader, nil), 200)
+		f := e.want(e.call("GET", "/sets/payments-retry/files/spec/overview.md?ref=feature/initial", reader, nil), 200)
 		content := f.body["content"].(string)
 		if !strings.Contains(content, `title: "Payments: retry"`) || !strings.Contains(content, "devlog: [881]") || !strings.Contains(content, "design_id: [142]") {
-			t.Fatalf("overview.md:\n%s", content)
+			t.Fatalf("spec/overview.md:\n%s", content)
 		}
 		// main has only the README until change 1 is accepted.
 		mt := e.want(e.call("GET", "/sets/payments-retry/tree", reader, nil), 200)

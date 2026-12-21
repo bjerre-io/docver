@@ -48,20 +48,20 @@ func TestComments(t *testing.T) {
 
 	line := 7
 	th := parse(e.want(e.call("POST", "/sets/shop/comments", rita, map[string]any{
-		"path": "design.md", "quote": "  ships them  ", "prefix": strings.Repeat("x", 100) + "takes orders and ",
+		"path": "spec/design.md", "quote": "  ships them  ", "prefix": strings.Repeat("x", 100) + "takes orders and ",
 		"suffix": ".", "line": line, "commit": "abc123", "body": "Ships how?",
 	}), 201).raw)
 	if th.Author != "rita" || th.Quote != "ships them" || len([]rune(th.Prefix)) != 64 || !strings.HasSuffix(th.Prefix, "takes orders and ") ||
 		th.Line == nil || *th.Line != 7 || th.Commit != "abc123" || th.Set != "shop" || len(th.Replies) != 0 {
 		t.Fatalf("thread: %+v", th)
 	}
-	whole := parse(e.want(e.call("POST", "/sets/shop/comments", sam, map[string]any{"path": "overview.md", "body": "Looks good overall."}), 201).raw)
+	whole := parse(e.want(e.call("POST", "/sets/shop/comments", sam, map[string]any{"path": "spec/overview.md", "body": "Looks good overall."}), 201).raw)
 
 	t.Run("checks", func(t *testing.T) {
-		e.want(e.call("POST", "/sets/shop/comments", nobody, map[string]any{"path": "design.md", "body": "hi"}), 403)
-		e.want(e.call("POST", "/sets/shop/comments", rita, map[string]any{"path": "design.md", "body": "  "}), 400)
+		e.want(e.call("POST", "/sets/shop/comments", nobody, map[string]any{"path": "spec/design.md", "body": "hi"}), 403)
+		e.want(e.call("POST", "/sets/shop/comments", rita, map[string]any{"path": "spec/design.md", "body": "  "}), 400)
 		e.want(e.call("POST", "/sets/shop/comments", rita, map[string]any{"path": "../x.md", "body": "hi"}), 400)
-		e.want(e.call("POST", "/sets/nope/comments", rita, map[string]any{"path": "design.md", "body": "hi"}), 404)
+		e.want(e.call("POST", "/sets/nope/comments", rita, map[string]any{"path": "spec/design.md", "body": "hi"}), 404)
 		e.want(e.call("POST", "/comments/999999/replies", rita, map[string]any{"body": "hi"}), 404)
 	})
 
@@ -92,7 +92,7 @@ func TestComments(t *testing.T) {
 	})
 
 	t.Run("lists", func(t *testing.T) {
-		if ts := list("?set=shop&path=design.md"); len(ts) != 1 || ts[0].ID != th.ID || len(ts[0].Replies) != 2 {
+		if ts := list("?set=shop&path=spec/design.md"); len(ts) != 1 || ts[0].ID != th.ID || len(ts[0].Replies) != 2 {
 			t.Fatalf("by doc: %+v", ts)
 		}
 		if ts := list(""); len(ts) != 2 || ts[0].ID != whole.ID {
@@ -119,7 +119,7 @@ func TestComments(t *testing.T) {
 		if isErr || !strings.Contains(out, "Which courier?") {
 			t.Fatalf("list: %s", out)
 		}
-		out, isErr = text(s.CallTool(ctx, &mcp.CallToolParams{Name: "comment_on_doc", Arguments: map[string]any{"set": "shop", "path": "design.md", "quote": "Checkout", "body": "Needs a QA doc."}}))
+		out, isErr = text(s.CallTool(ctx, &mcp.CallToolParams{Name: "comment_on_doc", Arguments: map[string]any{"set": "shop", "path": "spec/design.md", "quote": "Checkout", "body": "Needs a QA doc."}}))
 		if isErr || !strings.Contains(out, `"via": "mcp"`) {
 			t.Fatalf("comment: %s", out)
 		}

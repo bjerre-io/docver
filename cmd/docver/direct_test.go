@@ -62,34 +62,34 @@ func TestDirectEditing(t *testing.T) {
 		h := head()
 		ov := "---\ndoc_type: overview\ntitle: Library\n---\n# Library\n\nSee [[design]].\n"
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "main", "base_commit": h, "message": "Overview",
-			"changes": []map[string]any{{"op": "put", "path": "overview.md", "content": ov, "blob_sha": blob("overview.md")}}}), 201)
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": ov, "blob_sha": blob("spec/overview.md")}}}), 201)
 		if login, msg := last(); login != "eve" || !strings.HasPrefix(msg, "Overview") {
 			t.Fatalf("commit on main: %s %q", login, msg)
 		}
 		// A stale blob is still a conflict on main.
 		r := e.want(e.call("POST", set+"/commits", dan, map[string]any{"branch": "main", "base_commit": h, "message": "Stale",
-			"changes": []map[string]any{{"op": "put", "path": "overview.md", "content": "x", "blob_sha": "0000000000000000000000000000000000000000"}}}), 409)
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": "x", "blob_sha": "0000000000000000000000000000000000000000"}}}), 409)
 		if r.body["conflict"] != "file-changed" {
 			t.Fatalf("stale: %s", r.raw)
 		}
 	})
 
 	t.Run("drafts and autosave on main", func(t *testing.T) {
-		file := set + "/drafts/file?" + url.Values{"branch": {"main"}, "path": {"design.md"}}.Encode()
+		file := set + "/drafts/file?" + url.Values{"branch": {"main"}, "path": {"spec/design.md"}}.Encode()
 		text := "---\ndoc_type: design\ntitle: Library\n---\n# Design\n\nTyped in place.\n"
-		e.want(e.call("PUT", file, dan, map[string]any{"content": text, "base_commit": head(), "base_blob_sha": blob("design.md")}), 200)
+		e.want(e.call("PUT", file, dan, map[string]any{"content": text, "base_commit": head(), "base_blob_sha": blob("spec/design.md")}), 200)
 		if _, err := e.s.DB.Exec(ctx, `update draft set updated_at = now() - interval '11 minutes'`); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := e.s.Autosave(ctx); err != nil || n != 1 {
 			t.Fatalf("autosave: %d %v", n, err)
 		}
-		if login, msg := last(); login != "dan" || !strings.HasPrefix(msg, "Autosave: design.md") {
+		if login, msg := last(); login != "dan" || !strings.HasPrefix(msg, "Autosave: spec/design.md") {
 			t.Fatalf("autosave on main: %s %q", login, msg)
 		}
-		f := e.want(e.call("GET", set+"/files/design.md?ref=main", dan, nil), 200)
+		f := e.want(e.call("GET", set+"/files/spec/design.md?ref=main", dan, nil), 200)
 		if f.body["content"] != text {
-			t.Fatalf("design.md on main: %s", f.raw)
+			t.Fatalf("spec/design.md on main: %s", f.raw)
 		}
 	})
 

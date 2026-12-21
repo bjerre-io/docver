@@ -53,6 +53,10 @@ func docKind(p string, fm map[string]string) string {
 		return "qa"
 	case "research":
 		return "research"
+	case "changes":
+		return "change"
+	case "spec":
+		return "spec"
 	}
 	return "note"
 }
@@ -356,18 +360,24 @@ func (s *Service) Docs(ctx context.Context, q DocQuery) ([]LibraryDoc, error) {
 	return out, rows.Err()
 }
 
-// Backlinks lists the documents that link to set/path (by path or by file name), in
-// any set.
+// Backlinks lists the documents that link to set/path (by path, the end of its path
+// or file name), in any set.
 func (s *Service) Backlinks(ctx context.Context, slug, p string) ([]Backlink, error) {
 	id, err := s.setID(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
-	full, base := linkTarget(p), linkTarget(path.Base(p))
+	// A link names the document by its path or any end of it: spec/platform/x,
+	// platform/x or x.
+	parts := strings.Split(linkTarget(p), "/")
+	targets := make([]string, len(parts))
+	for i := range parts {
+		targets[i] = strings.Join(parts[i:], "/")
+	}
 	rows, err := s.DB.Query(ctx, `select distinct `+libraryColumns+`, l.heading, l.target_heading
 		from doc_link l join doc d on d.doc_set_id = l.doc_set_id and d.path = l.path join doc_set s on s.id = d.doc_set_id
-		where l.target_set_id = $1 and (l.target = $2 or l.target = $3) and not (l.doc_set_id = $1 and d.path = $4)
-		order by s.slug, d.path, l.heading`, id, full, base, p)
+		where l.target_set_id = $1 and l.target = any($2) and not (l.doc_set_id = $1 and d.path = $3)
+		order by s.slug, d.path, l.heading`, id, targets, p)
 	if err != nil {
 		return nil, err
 	}

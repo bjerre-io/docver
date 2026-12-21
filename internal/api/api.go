@@ -45,6 +45,19 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, map[string]any{"docs": docs})
 	})
+	m.HandleFunc("GET /v1/sets/{set}/organize", func(w http.ResponseWriter, r *http.Request) {
+		plan, err := a.S.OrganizePlan(r.Context(), r.PathValue("set"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, plan)
+	})
+	m.HandleFunc("POST /v1/sets/{set}/organize", handle(a, 201, func(r *http.Request, in struct {
+		Commit string `json:"commit"`
+	}) (any, error) {
+		return a.S.Organize(r.Context(), who(r), r.PathValue("set"), in.Commit)
+	}))
 	m.HandleFunc("GET /v1/comments", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))

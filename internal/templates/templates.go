@@ -9,14 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
 	"text/template"
 )
 
-//go:embed project/*.md fix/*.md
+//go:embed project fix
 var files embed.FS
 
 // Kinds are the kinds of doc set, each a directory of templates.
@@ -47,7 +46,13 @@ var funcs = template.FuncMap{
 
 // Render returns the kind's documents (path → content), rendered with d.
 func Render(kind string, d Data) (map[string]string, error) {
-	names, err := fs.Glob(files, kind+"/*.md")
+	var names []string
+	err := fs.WalkDir(files, kind, func(n string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(n, ".md") {
+			names = append(names, n)
+		}
+		return err
+	})
 	if err != nil || len(names) == 0 {
 		return nil, fmt.Errorf("no templates for kind %q", kind)
 	}
@@ -66,7 +71,7 @@ func Render(kind string, d Data) (map[string]string, error) {
 		if err := t.Execute(&buf, d); err != nil {
 			return nil, fmt.Errorf("template %s: %w", n, err)
 		}
-		out[path.Base(n)] = buf.String()
+		out[strings.TrimPrefix(n, kind+"/")] = buf.String()
 	}
 	return out, nil
 }

@@ -292,7 +292,8 @@ func frontmatter(doc string) (map[string]string, bool) {
 
 // lint checks the Markdown at ref. Documents are the top-level .md files (README.md
 // excepted) and any other .md file with frontmatter: they need doc_type and title, and
-// one document per doc_type. Other .md files (notes in folders) are free-form. In every
+// one document per doc_type at the top level. Other .md files (in the spaces or other
+// folders) are free-form. In every
 // .md file, [[links]] must resolve inside the set (code blocks are skipped: Mermaid
 // uses [[ ]] for shapes; inline code too: `[[x]]` is an example).
 func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) {
@@ -308,6 +309,20 @@ func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) 
 			docs = append(docs, e.Path)
 		}
 	}
+	// As the editor resolves them: the path (or relative to the document), then
+	// case-insensitively the path, the end of a path, or the file name.
+	lower := map[string]bool{}
+	for f := range files {
+		l := strings.TrimSuffix(strings.ToLower(f), ".md")
+		for {
+			lower[l] = true
+			_, rest, ok := strings.Cut(l, "/")
+			if !ok {
+				break
+			}
+			l = rest
+		}
+	}
 	resolves := func(from, target string) bool {
 		target = strings.TrimSpace(target)
 		for _, p := range []string{target, path.Join(path.Dir(from), target)} {
@@ -316,7 +331,7 @@ func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) 
 				return true
 			}
 		}
-		return false
+		return lower[strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(target, "/")), ".md")]
 	}
 	var problems []string
 	types := map[string]string{}
@@ -335,7 +350,9 @@ func (s *Service) lint(ctx context.Context, slug, ref string) ([]string, error) 
 				problems = append(problems, fmt.Sprintf("%s: frontmatter has no %s", p, k))
 			}
 		}
-		if t := fm["doc_type"]; t != "" {
+		// One document per doc_type among the top-level ones; the spaces hold as many as
+		// they need (spec/ has several designs).
+		if t := fm["doc_type"]; t != "" && topLevel {
 			if other, dup := types[t]; dup {
 				problems = append(problems, fmt.Sprintf("%s: doc_type %q is also %s", p, t, other))
 			} else {

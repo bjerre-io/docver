@@ -59,24 +59,24 @@ func TestLifecycle(t *testing.T) {
 		base := head(change("1"))
 		ov := "---\ndoc_type: overview\ntitle: Billing\n---\n# Billing\n\nSee [[design]] and [[requirements]].\n"
 		r := e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": base, "message": "Overview text",
-			"changes": []map[string]any{{"op": "put", "path": "overview.md", "content": ov, "blob_sha": blob("feature/initial", "overview.md")}}}), 201)
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": ov, "blob_sha": blob("feature/initial", "spec/overview.md")}}}), 201)
 		if r.body["change"] != float64(1) {
 			t.Fatalf("commit: %s", r.raw)
 		}
 		h1 = r.body["commit"].(string)
-		// From the old base, touching another file: fine (overview.md isn't touched).
+		// From the old base, touching another file: fine (spec/overview.md isn't touched).
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": base, "message": "Notes",
 			"changes": []map[string]any{{"op": "put", "path": "notes/meeting.md", "content": "Plain notes, not a document.\n"}}}), 201)
-		// From the old base, touching overview.md: conflict, with the head and the path.
+		// From the old base, touching spec/overview.md: conflict, with the head and the path.
 		r = e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": base, "message": "Stale",
-			"changes": []map[string]any{{"op": "put", "path": "overview.md", "content": "x"}}}), 409)
-		if r.body["conflict"] != "file-changed" || !strings.Contains(r.raw, "overview.md") || r.body["head"] == base {
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": "x"}}}), 409)
+		if r.body["conflict"] != "file-changed" || !strings.Contains(r.raw, "spec/overview.md") || r.body["head"] == base {
 			t.Fatalf("conflict: %s", r.raw)
 		}
 		// A blob the branch no longer has: conflict too.
 		cur := head(change("1"))
 		r = e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": cur, "message": "Stale blob",
-			"changes": []map[string]any{{"op": "put", "path": "overview.md", "content": "x", "blob_sha": "0000000000000000000000000000000000000000"}}}), 409)
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": "x", "blob_sha": "0000000000000000000000000000000000000000"}}}), 409)
 		r = e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "main", "base_commit": cur, "message": "No",
 			"changes": []map[string]any{{"op": "put", "path": "x.md", "content": "x"}}}), 409)
 		if r.body["conflict"] != "main" {
@@ -92,14 +92,17 @@ func TestLifecycle(t *testing.T) {
 		cur := head(change("1"))
 		bad := "---\ndoc_type: design\ntitle: Second design\n---\nSee [[nowhere]]. Write `[[example]]` for a link.\n\n```mermaid\nflowchart LR\n  a[[subroutine]] --> b\n```\n"
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": cur, "message": "Bad doc",
-			"changes": []map[string]any{{"op": "put", "path": "design-2.md", "content": bad}}}), 201)
+			"changes": []map[string]any{{"op": "put", "path": "design-2.md", "content": bad},
+				{"op": "put", "path": "design-3.md", "content": "---\ndoc_type: design\ntitle: Third\n---\n"},
+				// In a space, several designs are fine.
+				{"op": "put", "path": "spec/design-4.md", "content": "---\ndoc_type: design\ntitle: Fourth\n---\n"}}}), 201)
 		l := gate(change("1"), "lint")
 		d := l["detail"].(string)
-		if l["ok"] != false || !strings.Contains(d, "[[nowhere]]") || !strings.Contains(d, `doc_type "design"`) || strings.Contains(d, "subroutine") || strings.Contains(d, "example") {
+		if l["ok"] != false || !strings.Contains(d, "[[nowhere]]") || !strings.Contains(d, `doc_type "design" is also design-2.md`) || strings.Contains(d, "design-4") || strings.Contains(d, "subroutine") || strings.Contains(d, "example") {
 			t.Fatalf("lint: %v", l)
 		}
 		e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": head(change("1")), "message": "Drop it",
-			"changes": []map[string]any{{"op": "delete", "path": "design-2.md"}}}), 201)
+			"changes": []map[string]any{{"op": "delete", "path": "design-2.md"}, {"op": "delete", "path": "design-3.md"}, {"op": "delete", "path": "spec/design-4.md"}}}), 201)
 		if l := gate(change("1"), "lint"); l["ok"] != true {
 			t.Fatalf("lint after the fix: %v", l)
 		}
@@ -126,7 +129,7 @@ func TestLifecycle(t *testing.T) {
 
 	t.Run("comments and reviews", func(t *testing.T) {
 		c := change("1")
-		e.want(e.call("POST", set+"/changes/1/comments", eve, map[string]any{"path": "overview.md", "line": 7, "body": "Link the test plan too?"}), 201)
+		e.want(e.call("POST", set+"/changes/1/comments", eve, map[string]any{"path": "spec/overview.md", "line": 7, "body": "Link the test plan too?"}), 201)
 		r := e.want(e.call("POST", set+"/changes/1/reviews", eve, map[string]any{"verdict": "approve", "head_sha": head(c)}), 403)
 		if r.body["gate"] != "docs-accept" {
 			t.Fatalf("writer approving: %s", r.raw)
@@ -203,7 +206,7 @@ func TestLifecycle(t *testing.T) {
 		base := r.body["branch"].(map[string]any)["head"].(string)
 		req := "---\ndoc_type: requirements\ntitle: Requirements\n---\n# Requirements\n\n- Retry at most 3 times.\n"
 		e.want(e.call("POST", set+"/commits", dan, map[string]any{"branch": "feature/retry-limits", "base_commit": base, "message": "Retry limit",
-			"changes": []map[string]any{{"op": "put", "path": "requirements.md", "content": req, "blob_sha": blob("main", "requirements.md")}}}), 201)
+			"changes": []map[string]any{{"op": "put", "path": "spec/requirements.md", "content": req, "blob_sha": blob("main", "spec/requirements.md")}}}), 201)
 		c := change("2")
 		r = e.want(e.call("POST", set+"/changes/2/reviews", dan, map[string]any{"verdict": "approve", "head_sha": head(c)}), 201)
 		if r.body["state"] != "approved" {
@@ -217,7 +220,7 @@ func TestLifecycle(t *testing.T) {
 		}
 		// New commits make the approval stale.
 		e.want(e.call("POST", set+"/commits", dan, map[string]any{"branch": "feature/retry-limits", "base_commit": head(c), "message": "Backoff",
-			"changes": []map[string]any{{"op": "put", "path": "requirements.md", "content": req + "- Back off exponentially.\n"}}}), 201)
+			"changes": []map[string]any{{"op": "put", "path": "spec/requirements.md", "content": req + "- Back off exponentially.\n"}}}), 201)
 		c = change("2")
 		if c.body["state"] != "in_review" || !strings.Contains(gate(c, "approvals")["detail"].(string), "stale") {
 			t.Fatalf("after a new commit: %s", c.raw)
@@ -236,7 +239,7 @@ func TestLifecycle(t *testing.T) {
 
 	t.Run("update a branch from main, then abandon it", func(t *testing.T) {
 		r := e.want(e.call("POST", set+"/branches/fix/typo/update", eve, nil), 200)
-		f := e.want(e.call("GET", set+"/files/requirements.md?ref=fix/typo", eve, nil), 200)
+		f := e.want(e.call("GET", set+"/files/spec/requirements.md?ref=fix/typo", eve, nil), 200)
 		if !strings.Contains(f.body["content"].(string), "Back off") {
 			t.Fatalf("fix/typo doesn't have main's change: %s", r.raw)
 		}
@@ -301,7 +304,7 @@ func TestLifecycle(t *testing.T) {
 		}
 		base := head(change("4"))
 		out, isErr = call("write_docs", map[string]any{"set": "billing", "branch": "feature/reopen", "base_commit": base, "message": "Test plan",
-			"changes": []map[string]any{{"op": "put", "path": "test-plan.md", "content": "---\ndoc_type: test-plan\ntitle: Test plan\n---\n# Test plan\n\n1. Retry three times.\n"}}})
+			"changes": []map[string]any{{"op": "put", "path": "qa/test-plan.md", "content": "---\ndoc_type: test-plan\ntitle: Test plan\n---\n# Test plan\n\n1. Retry three times.\n"}}})
 		if isErr || !strings.Contains(out, `"change": 4`) {
 			t.Fatalf("write_docs: %s", out)
 		}
@@ -318,7 +321,7 @@ func TestLifecycle(t *testing.T) {
 		if isErr || !strings.Contains(out, "review/4.1") {
 			t.Fatalf("submit_round: %s", out)
 		}
-		out, isErr = call("comment", map[string]any{"set": "billing", "number": 4, "path": "test-plan.md", "line": 6, "body": "Add a timeout case"})
+		out, isErr = call("comment", map[string]any{"set": "billing", "number": 4, "path": "qa/test-plan.md", "line": 6, "body": "Add a timeout case"})
 		if isErr {
 			t.Fatalf("comment: %s", out)
 		}
