@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -227,6 +228,7 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		stage, lastResult                        string
 		lastRun                                  *time.Time
 		links                                    []parsedLink
+		content                                  string
 	}
 	var changed []indexedDoc
 	for p, blob := range tree {
@@ -243,7 +245,7 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		if status != "curated" {
 			status = "draft"
 		}
-		d := indexedDoc{path: p, blob: blob, kind: docKind(p, fm), title: title, status: status, summary: summary, links: links(f.Content)}
+		d := indexedDoc{path: p, blob: blob, kind: docKind(p, fm), title: title, status: status, summary: summary, links: links(f.Content), content: f.Content}
 		if isChange(p, d.kind) {
 			d.stage = stageOf(fm)
 		}
@@ -253,11 +255,42 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		changed = append(changed, d)
 	}
 
+	// Renames: a document gone from the index whose blob, or most of whose text, is now
+	// at a new path. Recorded so references to the old path still resolve.
+	var removed []string
+	for p := range have {
+		if b, ok := tree[p]; !ok || b == "" {
+			removed = append(removed, p)
+		}
+	}
+	added := map[string]newDoc{}
+	for _, d := range changed {
+		if _, ok := have[d.path]; !ok {
+			added[d.path] = newDoc{d.blob, d.content}
+		}
+	}
+	renames := renamesBetween(removed, have, added, func(p string) string {
+		if indexed == "" {
+			return ""
+		}
+		f, err := s.FJ.File(ctx, s.Cfg.Org, slug, p, indexed)
+		if err != nil {
+			return ""
+		}
+		return f.Content
+	})
+
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	for old, nw := range renames {
+		if _, err := tx.Exec(ctx, `insert into doc_rename (doc_set_id, old_path, new_path, commit_sha) values ($1, $2, $3, $4)
+			on conflict do nothing`, setID, old, nw, head); err != nil {
+			return err
+		}
+	}
 	for p := range have {
 		if b, ok := tree[p]; !ok || !strings.HasSuffix(p, ".md") || b == "" {
 			if _, err := tx.Exec(ctx, `delete from doc where doc_set_id = $1 and path = $2`, setID, p); err != nil {
@@ -407,4 +440,66 @@ func (s *Service) Backlinks(ctx context.Context, slug, p string) ([]Backlink, er
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// renameMatch is how alike an old and a new document must be to count as a rename.
+const renameMatch = 0.6
+
+// newDoc is an added document, for rename detection.
+type newDoc struct{ blob, content string }
+
+// renamesBetween pairs removed documents with added ones: the same blob first, then the
+// most similar text (word similarity ≥ 0.6), each document used once. content reads a
+// removed document's text at the indexed commit ("" when it can't).
+func renamesBetween(removed []string, oldBlob map[string]string, added map[string]newDoc, content func(string) string) map[string]string {
+	out := map[string]string{}
+	taken := map[string]bool{}
+	sort.Strings(removed)
+	var rest []string
+	for _, r := range removed {
+		match := ""
+		for p, d := range added {
+			if !taken[p] && d.blob == oldBlob[r] && (match == "" || p < match) {
+				match = p
+			}
+		}
+		if match != "" {
+			out[r], taken[match] = match, true
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	type pair struct {
+		old, nw string
+		s       float64
+	}
+	var pairs []pair
+	for _, r := range rest {
+		oc := content(r)
+		if strings.TrimSpace(oc) == "" {
+			continue
+		}
+		ob := body(oc)
+		for p, d := range added {
+			if taken[p] {
+				continue
+			}
+			if sc := similarity(ob, body(d.content)); sc >= renameMatch {
+				pairs = append(pairs, pair{r, p, sc})
+			}
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].s != pairs[j].s {
+			return pairs[i].s > pairs[j].s
+		}
+		return pairs[i].old+pairs[i].nw < pairs[j].old+pairs[j].nw
+	})
+	for _, p := range pairs {
+		if _, done := out[p.old]; done || taken[p.nw] {
+			continue
+		}
+		out[p.old], taken[p.nw] = p.nw, true
+	}
+	return out
 }

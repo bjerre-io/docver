@@ -133,6 +133,7 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 		PublicForgejo: env("FORGEJO_PUBLIC_URL", "https://git.bjerre.io"),
 		HookURL:       env("HOOK_URL", "http://127.0.0.1:8107/hook"),
 		AssetBase:     env("ASSET_BASE_URL", "https://design.bjerre.io/a/"),
+		WebBase:       env("WEB_BASE_URL", "https://design.bjerre.io"),
 		Version:       version,
 	})
 	if ep := os.Getenv("R2_ENDPOINT"); ep != "" {

@@ -185,6 +185,24 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, map[string]any{"backlinks": bl})
 	})
+	// References (docver:<set>/<path>[@<rev>][#<section>]) and sections.
+	m.HandleFunc("GET /v1/resolve", func(w http.ResponseWriter, r *http.Request) {
+		res, err := a.S.ResolveDocRef(r.Context(), r.URL.Query().Get("ref"), r.URL.Query().Get("sha"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, res)
+	})
+	m.HandleFunc("GET /v1/sets/{set}/section-diff", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		d, err := a.S.SectionDiff(r.Context(), r.PathValue("set"), q.Get("path"), q.Get("section"), q.Get("base"), q.Get("head"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
 	m.HandleFunc("GET /v1/sets/{set}/timeline", a.timeline)
 	m.HandleFunc("GET /v1/sets/{set}/branches", a.branches)
 	m.HandleFunc("GET /v1/sets/{set}/tree", a.tree)
@@ -628,6 +646,15 @@ func (a *API) tree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) file(w http.ResponseWriter, r *http.Request) {
+	if sec := r.URL.Query().Get("section"); sec != "" {
+		sr, err := a.S.ReadSection(r.Context(), r.PathValue("set"), r.PathValue("path"), r.URL.Query().Get("ref"), sec)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, sr)
+		return
+	}
 	f, err := a.S.File(r.Context(), r.PathValue("set"), r.PathValue("path"), r.URL.Query().Get("ref"))
 	if err != nil {
 		a.fail(w, r, err)

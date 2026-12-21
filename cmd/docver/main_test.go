@@ -63,7 +63,7 @@ func setupEnv(t *testing.T) *testEnv {
 	}
 	bot := forgejo.New(fj.URL, fj.Token)
 	s := service.New(db, bot, log, service.Config{
-		Org: "design", Bot: "docver", PublicForgejo: fj.URL, Version: "test",
+		Org: "design", Bot: "docver", PublicForgejo: fj.URL, Version: "test", WebBase: "https://design.example",
 		HookURL: "http://" + l.Addr().String() + "/hook",
 	})
 	hook := &httptest.Server{Listener: l, Config: &http.Server{Handler: api.Hook(s, log, verifier(s))}}

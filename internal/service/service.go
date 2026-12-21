@@ -33,6 +33,7 @@ type Config struct {
 	PublicForgejo string // https://git.bjerre.io, for links
 	HookURL       string // what Forgejo calls: http://127.0.0.1:8107/hook
 	AssetBase     string // public URL of images: https://design.bjerre.io/a/ ("": no images)
+	WebBase       string // the web app, for links in references: https://design.bjerre.io
 	Version       string
 }
 

@@ -158,7 +158,8 @@ type ReadArgs struct {
 	Path string `json:"path" jsonschema:"file path, e.g. design.md"`
 	Ref  string `json:"ref,omitempty" jsonschema:"branch, tag (accepted/7, final/1) or commit; default main"`
 	// The user's unsaved draft of the file on that branch, if any (from the web editor).
-	IncludeMyDraft bool `json:"include_my_draft,omitempty" jsonschema:"return my unsaved draft of the file on that branch instead, if I have one"`
+	IncludeMyDraft bool   `json:"include_my_draft,omitempty" jsonschema:"return my unsaved draft of the file on that branch instead, if I have one"`
+	Section        string `json:"section,omitempty" jsonschema:"only this section: a heading's anchor slug (as in docver:<set>/<path>#<section>), with everything under it"`
 }
 
 func (t *Tools) ReadDoc(ctx context.Context, req *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
@@ -178,12 +179,50 @@ func (t *Tools) ReadDoc(ctx context.Context, req *mcp.CallToolRequest, a ReadArg
 			return t.toolError(err)
 		}
 	}
+	if a.Section != "" {
+		sr, err := t.S.ReadSection(ctx, a.Set, a.Path, a.Ref, a.Section)
+		if err != nil {
+			return t.toolError(err)
+		}
+		head := fmt.Sprintf("<!-- %s/%s#%s at %s (blob %s, last commit %s); section %q, line %d -->\n",
+			a.Set, sr.Path, sr.Section, sr.Ref, sr.BlobSHA, sr.Commit, strings.Join(sr.HeadingPath, " > "), sr.Line)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: head + sr.Content}}}, nil, nil
+	}
 	f, err := t.S.File(ctx, a.Set, a.Path, a.Ref)
 	if err != nil {
 		return t.toolError(err)
 	}
 	head := fmt.Sprintf("<!-- %s/%s at %s (blob %s, last commit %s) -->\n", a.Set, f.Path, f.Ref, f.BlobSHA, f.Commit)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: head + f.Content}}}, nil, nil
+}
+
+type ResolveRefArgs struct {
+	Ref string `json:"ref" jsonschema:"a reference: docver:<set>/<path>[@<rev>][#<section>], e.g. a bead's spec_id"`
+	SHA string `json:"sha,omitempty" jsonschema:"a commit the reference was last read at (a bead's metadata.docver_sha): returns changed_since"`
+}
+
+func (t *Tools) ResolveRef(ctx context.Context, _ *mcp.CallToolRequest, a ResolveRefArgs) (*mcp.CallToolResult, any, error) {
+	r, err := t.S.ResolveDocRef(ctx, a.Ref, a.SHA)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(r)
+}
+
+type SectionDiffArgs struct {
+	Set     string `json:"set" jsonschema:"the doc set's slug"`
+	Path    string `json:"path" jsonschema:"file path; an old name after a rename works too"`
+	Section string `json:"section,omitempty" jsonschema:"a heading's anchor slug; empty compares the whole document"`
+	Base    string `json:"base" jsonschema:"the older ref or commit, e.g. a bead's docver_sha"`
+	Head    string `json:"head,omitempty" jsonschema:"the newer ref or commit; default main"`
+}
+
+func (t *Tools) SectionDiff(ctx context.Context, _ *mcp.CallToolRequest, a SectionDiffArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.SectionDiff(ctx, a.Set, a.Path, a.Section, a.Base, a.Head)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
 }
 
 type CompareArgs struct {
@@ -543,7 +582,34 @@ func (t *Tools) ResolveComment(ctx context.Context, req *mcp.CallToolRequest, a 
 }
 
 // Register adds every tool. Write tools check docs-write themselves (the service does).
+// BeadWorkflow is how an agent works a bead whose spec is in docver: beads first,
+// reaching into docver for the why (changes/beads-integration.md, The agent workflow).
+const BeadWorkflow = `You are working beads (bd) whose specs live in docver.
+
+1. Pick work in beads: ` + "`bd ready`" + `, then ` + "`bd update <id> --claim`" + `.
+2. ` + "`bd show <id> --json`" + `. Its spec_id is a docver reference (docver:<set>/<path>[@<rev>][#<section>]) and metadata.docver_sha the design version it was planned against.
+   Call resolve_ref(ref=spec_id, sha=docver_sha).
+3. Read the spec: read_doc(set, path, section=<section from resolve_ref>). Use the resolved path and section: the file or heading may have been renamed (moved_from).
+   - section_found is false: the section is gone. Stop and tell the user; the bead may need to be dropped.
+   - changed_since is true: the design moved since the bead was planned. Look at section_diff(set, path, section, base=docver_sha) and decide whether the bead still fits.
+     If it does, say so and carry on. If it doesn't, stop and tell the user what changed; don't rewrite the bead's meaning on your own.
+4. Do the work. New work found on the way: ` + "`bd create <title> --deps discovered-from:<id> --spec-id docver:<set>/<path>#<section>`" + `.
+   Don't copy spec text into beads: they point, the document explains.
+5. A question about the spec: comment_on_doc on that section, naming the bead. A spec that is plainly wrong in a set edited in place: fix it with write_docs and name the bead in the commit message.
+6. Done: ` + "`bd close <id> --reason <why>`" + `. If that was the last open bead of a change document, say so: the change can move to done (set_change_status) and its spec updates are due.`
+
 func (t *Tools) Register(s *mcp.Server) {
+	s.AddPrompt(&mcp.Prompt{Name: "bead_workflow", Title: "Work a bead against its docver spec",
+		Description: "How to work a bead (bd) whose spec_id points into docver: claim, resolve the reference, read the section, check it hasn't changed, work, close.",
+		Arguments:   []*mcp.PromptArgument{{Name: "bead", Description: "the bead's id, e.g. dv-a1b (optional)"}}},
+		func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			text := BeadWorkflow
+			if id := strings.TrimSpace(req.Params.Arguments["bead"]); id != "" {
+				text += "\n\nStart with bead " + id + "."
+			}
+			return &mcp.GetPromptResult{Description: "Work a bead against its docver spec",
+				Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}}}, nil
+		})
 	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: ro("Search the library"),
 		Description: "Find documents across all doc sets (main) by words, kind (spec, design, change, qa, research, note...), set, status (draft, curated) or a change's stage (proposed, ready, in-progress, done, dropped). Returns set, path, kind, title, status, a one-line summary, a change's stage and a QA document's last run."}, t.Search)
 	mcp.AddTool(s, &mcp.Tool{Name: "backlinks", Annotations: ro("Documents linking here"),
@@ -570,7 +636,14 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_docs", Annotations: ro("List documents"),
 		Description: "The files of a doc set at a branch, tag or commit (default main)."}, t.ListDocs)
 	mcp.AddTool(s, &mcp.Tool{Name: "read_doc", Annotations: ro("Read a document"),
-		Description: "A document's Markdown at a branch, tag (accepted/7, final/1) or commit (default main)."}, t.ReadDoc)
+		Description: "A document's Markdown at a branch, tag (accepted/7, final/1) or commit (default main); with section, only that heading and what is under it."}, t.ReadDoc)
+	mcp.AddTool(s, &mcp.Tool{Name: "resolve_ref", Annotations: ro("Resolve a docver reference"),
+		Description: "What a reference (docver:<set>/<path>[@<rev>][#<section>], as a bead's spec_id holds it) points at now: the file after renames, the section after a heading rename " +
+			"(moved_from says so; section_found false when it's gone), its heading path, commit and web URL. With sha (a bead's metadata.docver_sha): changed_since, " +
+			"whether that section changed since, and a compare link. Read the section with read_doc(section=...)."}, t.ResolveRef)
+	mcp.AddTool(s, &mcp.Tool{Name: "section_diff", Annotations: ro("How a section changed"),
+		Description: "One section of a document at two refs (following file and heading renames): both texts, the diff, and its list items matched by text " +
+			"(kept, edited, added, removed). Use it to see what changed under a bead since its docver_sha."}, t.SectionDiff)
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),
