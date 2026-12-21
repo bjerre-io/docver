@@ -26,6 +26,11 @@ type LibraryDoc struct {
 	Status    string    `json:"status"`
 	Summary   string    `json:"summary"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Stage is a change's (proposed, ready, in-progress, done, dropped).
+	Stage string `json:"stage,omitempty"`
+	// LastRun and LastResult are a QA document's newest run.
+	LastRun    *time.Time `json:"last_run,omitempty"`
+	LastResult string     `json:"last_result,omitempty"`
 }
 
 // Backlink is a document that links to another, and from which section.
@@ -219,6 +224,8 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 
 	type indexedDoc struct {
 		path, blob, kind, title, status, summary string
+		stage, lastResult                        string
+		lastRun                                  *time.Time
 		links                                    []parsedLink
 	}
 	var changed []indexedDoc
@@ -236,7 +243,14 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		if status != "curated" {
 			status = "draft"
 		}
-		changed = append(changed, indexedDoc{p, blob, docKind(p, fm), title, status, summary, links(f.Content)})
+		d := indexedDoc{path: p, blob: blob, kind: docKind(p, fm), title: title, status: status, summary: summary, links: links(f.Content)}
+		if isChange(p, d.kind) {
+			d.stage = stageOf(fm)
+		}
+		if isQA(p, d.kind) {
+			d.lastRun, d.lastResult = lastRun(f.Content)
+		}
+		changed = append(changed, d)
 	}
 
 	tx, err := s.DB.Begin(ctx)
@@ -272,11 +286,12 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		return &id, nil
 	}
 	for _, d := range changed {
-		if _, err := tx.Exec(ctx, `insert into doc (doc_set_id, path, blob_sha, kind, title, status, summary, updated_at)
-			values ($1, $2, $3, $4, $5, $6, $7, now())
+		if _, err := tx.Exec(ctx, `insert into doc (doc_set_id, path, blob_sha, kind, title, status, summary, stage, last_run, last_result, updated_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
 			on conflict (doc_set_id, path) do update set blob_sha = excluded.blob_sha, kind = excluded.kind, title = excluded.title,
-				status = excluded.status, summary = excluded.summary, updated_at = now()`,
-			setID, d.path, d.blob, d.kind, d.title, d.status, d.summary); err != nil {
+				status = excluded.status, summary = excluded.summary, stage = excluded.stage, last_run = excluded.last_run,
+				last_result = excluded.last_result, updated_at = now()`,
+			setID, d.path, d.blob, d.kind, d.title, d.status, d.summary, d.stage, d.lastRun, d.lastResult); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `delete from doc_link where doc_set_id = $1 and path = $2`, setID, d.path); err != nil {
@@ -312,11 +327,11 @@ func (s *Service) reindexSlug(ctx context.Context, slug string) {
 	}
 }
 
-const libraryColumns = `s.slug, s.title, d.path, d.kind, d.title, d.status, d.summary, d.updated_at`
+const libraryColumns = `s.slug, s.title, d.path, d.kind, d.title, d.status, d.summary, d.updated_at, d.stage, d.last_run, d.last_result`
 
 func scanLibraryDoc(row pgx.Row, extra ...any) (LibraryDoc, error) {
 	var d LibraryDoc
-	err := row.Scan(append([]any{&d.Set, &d.SetTitle, &d.Path, &d.Kind, &d.Title, &d.Status, &d.Summary, &d.UpdatedAt}, extra...)...)
+	err := row.Scan(append([]any{&d.Set, &d.SetTitle, &d.Path, &d.Kind, &d.Title, &d.Status, &d.Summary, &d.UpdatedAt, &d.Stage, &d.LastRun, &d.LastResult}, extra...)...)
 	return d, err
 }
 
@@ -326,6 +341,7 @@ type DocQuery struct {
 	Kind   string
 	Set    string
 	Status string
+	Stage  string // changes at this stage
 	Limit  int
 }
 
@@ -335,8 +351,8 @@ func (s *Service) Docs(ctx context.Context, q DocQuery) ([]LibraryDoc, error) {
 		q.Limit = 200
 	}
 	sql := `select ` + libraryColumns + ` from doc d join doc_set s on s.id = d.doc_set_id
-		where ($1 = '' or s.slug = $1) and ($2 = '' or d.kind = $2) and ($3 = '' or d.status = $3)`
-	args := []any{q.Set, q.Kind, q.Status}
+		where ($1 = '' or s.slug = $1) and ($2 = '' or d.kind = $2) and ($3 = '' or d.status = $3) and ($4 = '' or d.stage = $4)`
+	args := []any{q.Set, q.Kind, q.Status, q.Stage}
 	for _, w := range strings.Fields(q.Q) {
 		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(w)+"%")
 		n := len(args)

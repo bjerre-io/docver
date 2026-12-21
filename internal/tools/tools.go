@@ -422,10 +422,11 @@ type SearchArgs struct {
 	Kind   string `json:"kind,omitempty" jsonschema:"a doc_type, e.g. design, qa, research, note"`
 	Set    string `json:"set,omitempty" jsonschema:"only this doc set"`
 	Status string `json:"status,omitempty" jsonschema:"draft or curated"`
+	Stage  string `json:"stage,omitempty" jsonschema:"changes at this stage: proposed, ready, in-progress, done or dropped"`
 }
 
 func (t *Tools) Search(ctx context.Context, req *mcp.CallToolRequest, a SearchArgs) (*mcp.CallToolResult, any, error) {
-	docs, err := t.S.Docs(ctx, service.DocQuery{Q: a.Q, Kind: a.Kind, Set: a.Set, Status: a.Status, Limit: 50})
+	docs, err := t.S.Docs(ctx, service.DocQuery{Q: a.Q, Kind: a.Kind, Set: a.Set, Status: a.Status, Stage: a.Stage, Limit: 50})
 	if err != nil {
 		return t.toolError(err)
 	}
@@ -443,6 +444,47 @@ func (t *Tools) Backlinks(ctx context.Context, req *mcp.CallToolRequest, a Backl
 		return t.toolError(err)
 	}
 	return result(map[string]any{"backlinks": bl})
+}
+
+type SetStageArgs struct {
+	Set   string `json:"set" jsonschema:"the doc set's slug"`
+	Path  string `json:"path" jsonschema:"the change document, under changes/"`
+	Stage string `json:"stage" jsonschema:"proposed, ready, in-progress, done or dropped"`
+}
+
+func (t *Tools) SetChangeStage(ctx context.Context, req *mcp.CallToolRequest, a SetStageArgs) (*mcp.CallToolResult, any, error) {
+	r, err := t.S.SetChangeStage(ctx, who(req), a.Set, a.Path, a.Stage)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(r)
+}
+
+type RecordRunArgs struct {
+	Set    string `json:"set" jsonschema:"the doc set's slug"`
+	Path   string `json:"path" jsonschema:"the QA document, under qa/"`
+	Result string `json:"result" jsonschema:"pass, fail, partial or blocked"`
+	Note   string `json:"note,omitempty" jsonschema:"one line: what failed, the build or commit tested, anything worth knowing"`
+}
+
+func (t *Tools) RecordRun(ctx context.Context, req *mcp.CallToolRequest, a RecordRunArgs) (*mcp.CallToolResult, any, error) {
+	r, err := t.S.RecordRun(ctx, who(req), a.Set, a.Path, a.Result, a.Note)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(r)
+}
+
+type CoverageArgs struct {
+	Set string `json:"set" jsonschema:"the doc set's slug"`
+}
+
+func (t *Tools) Coverage(ctx context.Context, req *mcp.CallToolRequest, a CoverageArgs) (*mcp.CallToolResult, any, error) {
+	c, err := t.S.Coverage(ctx, a.Set)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(map[string]any{"spec": c})
 }
 
 type ListCommentsArgs struct {
@@ -503,9 +545,16 @@ func (t *Tools) ResolveComment(ctx context.Context, req *mcp.CallToolRequest, a 
 // Register adds every tool. Write tools check docs-write themselves (the service does).
 func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: ro("Search the library"),
-		Description: "Find documents across all doc sets (main) by words, kind (design, qa, research, note...), set or status (draft, curated). Returns set, path, kind, title, status and a one-line summary."}, t.Search)
+		Description: "Find documents across all doc sets (main) by words, kind (spec, design, change, qa, research, note...), set, status (draft, curated) or a change's stage (proposed, ready, in-progress, done, dropped). Returns set, path, kind, title, status, a one-line summary, a change's stage and a QA document's last run."}, t.Search)
 	mcp.AddTool(s, &mcp.Tool{Name: "backlinks", Annotations: ro("Documents linking here"),
 		Description: "The documents (in any set) whose [[links]] point at this one, with the section each link is in."}, t.Backlinks)
+	mcp.AddTool(s, &mcp.Tool{Name: "set_change_status", Annotations: w("Set a change's status"),
+		Description: "A change document (changes/<name>.md, in a set edited in place) moves through proposed, ready, in-progress, done or dropped: its frontmatter status, committed to main. " +
+			"When a change is done, update the spec documents it affects (its Affects and Spec updates sections) so spec/ stays the definitive description. Needs docs-write."}, t.SetChangeStage)
+	mcp.AddTool(s, &mcp.Tool{Name: "record_qa_run", Annotations: w("Record a QA run"),
+		Description: "After following a QA procedure (qa/<name>.md), record the run: a dated line under its Runs heading with the result and a note, committed to main. Needs docs-write."}, t.RecordRun)
+	mcp.AddTool(s, &mcp.Tool{Name: "qa_coverage", Annotations: ro("QA coverage of the spec"),
+		Description: "Each spec document of a set with the QA documents that link to it ([[links]]) and their last runs; an empty covered_by is untested."}, t.Coverage)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_comments", Annotations: ro("List comments on documents"),
 		Description: "Comment threads on documents (anchored to quoted text), with replies: of one document, a set, or all; open ones only if asked. Guest comments come from share links."}, t.ListComments)
 	mcp.AddTool(s, &mcp.Tool{Name: "comment_on_doc", Annotations: w("Comment on a document"),

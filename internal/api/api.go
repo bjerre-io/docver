@@ -38,7 +38,7 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("GET /v1/docs", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		docs, err := a.S.Docs(r.Context(), service.DocQuery{Q: q.Get("q"), Kind: q.Get("kind"), Set: q.Get("set"), Status: q.Get("status"), Limit: limit})
+		docs, err := a.S.Docs(r.Context(), service.DocQuery{Q: q.Get("q"), Kind: q.Get("kind"), Set: q.Get("set"), Status: q.Get("status"), Stage: q.Get("stage"), Limit: limit})
 		if err != nil {
 			a.fail(w, r, err)
 			return
@@ -58,6 +58,27 @@ func (a *API) Handler() http.Handler {
 	}) (any, error) {
 		return a.S.Organize(r.Context(), who(r), r.PathValue("set"), in.Commit)
 	}))
+	m.HandleFunc("POST /v1/sets/{set}/change-stage", handle(a, 201, func(r *http.Request, in struct {
+		Path  string `json:"path"`
+		Stage string `json:"stage"`
+	}) (any, error) {
+		return a.S.SetChangeStage(r.Context(), who(r), r.PathValue("set"), in.Path, in.Stage)
+	}))
+	m.HandleFunc("POST /v1/sets/{set}/runs", handle(a, 201, func(r *http.Request, in struct {
+		Path   string `json:"path"`
+		Result string `json:"result"`
+		Note   string `json:"note"`
+	}) (any, error) {
+		return a.S.RecordRun(r.Context(), who(r), r.PathValue("set"), in.Path, in.Result, in.Note)
+	}))
+	m.HandleFunc("GET /v1/sets/{set}/coverage", func(w http.ResponseWriter, r *http.Request) {
+		c, err := a.S.Coverage(r.Context(), r.PathValue("set"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"spec": c})
+	})
 	m.HandleFunc("GET /v1/comments", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
