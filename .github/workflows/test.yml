@@ -26,6 +26,14 @@ jobs:
             | awk -v f="$RUNNER_TEMP/bin/forgejo" '{print $1"  "f}' | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/forgejo"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: cachix/install-nix-action@v32
+      - name: Dolt and bd for the beads tests (the fleet's nixpkgs, so the same bd as the hosts)
+        env:
+          NIXPKGS: github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade
+        run: |
+          for p in dolt beads; do
+            echo "$(nix build --no-link --print-out-paths "$NIXPKGS#$p")/bin" >> "$GITHUB_PATH"
+          done
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -count=1 ./...

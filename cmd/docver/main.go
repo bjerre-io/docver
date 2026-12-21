@@ -28,6 +28,10 @@
 //	R2_ENDPOINT         https://<account>.r2.cloudflarestorage.com (unset: no image uploads)
 //	R2_BUCKET           docver-assets
 //	R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY  a key limited to that bucket
+//	BEADS_DATABASES     docver,docver_web (the Dolt databases to read beads from; unset: no beads)
+//	BEADS_DOLT_HOST     db-1.fleet.internal, BEADS_DOLT_PORT 3307, BEADS_DOLT_USER docver
+//	BEADS_DOLT_PASSWORD_FILE  default $CREDENTIALS_DIRECTORY/dolt-password
+//	BEADS_DIR           /var/lib/docver/beads (bd workspaces), BD the bd binary
 package main
 
 import (
@@ -43,6 +47,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,6 +55,7 @@ import (
 	"github.com/bjerre-io/docver/internal/api"
 	"github.com/bjerre-io/docver/internal/assets"
 	"github.com/bjerre-io/docver/internal/auth"
+	"github.com/bjerre-io/docver/internal/beads"
 	"github.com/bjerre-io/docver/internal/forgejo"
 	"github.com/bjerre-io/docver/internal/service"
 	"github.com/bjerre-io/docver/internal/store"
@@ -146,7 +152,55 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 	} else {
 		log.Info("R2_ENDPOINT isn't set: image uploads are off")
 	}
+	if dbs := os.Getenv("BEADS_DATABASES"); dbs != "" {
+		bc, err := openBeads(dbs)
+		if err != nil {
+			db.Close()
+			return nil, nil, fmt.Errorf("beads: %w", err)
+		}
+		s.Beads = bc
+	} else {
+		log.Info("BEADS_DATABASES isn't set: beads are off")
+	}
 	return s, db.Close, nil
+}
+
+// openBeads reads beads from the Dolt server: BEADS_DOLT_HOST, BEADS_DOLT_PORT,
+// BEADS_DOLT_USER, and the password from BEADS_DOLT_PASSWORD_FILE or the
+// dolt-password credential.
+func openBeads(dbs string) (*beads.Client, error) {
+	pf := os.Getenv("BEADS_DOLT_PASSWORD_FILE")
+	if pf == "" {
+		if d := os.Getenv("CREDENTIALS_DIRECTORY"); d != "" {
+			pf = filepath.Join(d, "dolt-password")
+		}
+	}
+	if pf == "" {
+		return nil, errors.New("set BEADS_DOLT_PASSWORD_FILE (or run with a dolt-password credential)")
+	}
+	pw, err := os.ReadFile(pf)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(env("BEADS_DOLT_PORT", "3307"))
+	if err != nil {
+		return nil, fmt.Errorf("BEADS_DOLT_PORT: %w", err)
+	}
+	var list []string
+	for _, d := range strings.Split(dbs, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			list = append(list, d)
+		}
+	}
+	return beads.New(beads.Config{
+		Bin:       env("BD", "bd"),
+		Dir:       env("BEADS_DIR", "/var/lib/docver/beads"),
+		Host:      env("BEADS_DOLT_HOST", "db-1.fleet.internal"),
+		Port:      port,
+		User:      env("BEADS_DOLT_USER", "docver"),
+		Password:  strings.TrimSpace(string(pw)),
+		Databases: list,
+	})
 }
 
 func resync(log *slog.Logger, slug string) error {
@@ -203,6 +257,7 @@ func serve(log *slog.Logger) error {
 	}
 	go s.ResyncEvery(ctx, 30*time.Minute)
 	go s.AutosaveEvery(ctx, time.Minute)
+	go s.PollBeads(ctx, 15*time.Second)
 
 	issuer := env("ISSUER", "https://auth.bjerre.io/auth/v1/")
 	mux, err := newMux(ctx, log, s, config{

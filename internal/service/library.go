@@ -345,7 +345,14 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 		on conflict (doc_set_id) do update set commit_sha = excluded.commit_sha, at = now()`, setID, head); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// Beads pointing into the set: their sections may have moved on.
+	if err := s.refreshDrift(ctx, setID); err != nil {
+		s.Log.Warn("bead drift", "set", slug, "err", err)
+	}
+	return nil
 }
 
 // reindexSlug is Reindex for a set known by slug; failures are logged, not returned:

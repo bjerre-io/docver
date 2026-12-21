@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -41,6 +42,29 @@ func TestDevServer(t *testing.T) {
 	e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "project", "title": "Demo project", "slug": "demo", "design": []int{142}}), 201)
 	// A set edited in place (direct): main is the document.
 	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Library", "slug": "library"}), 201)
+
+	// Beads pointing into the library set, as docver caches them from Dolt (the dev
+	// backend has no Dolt): spec/design.md's Checkout section and the whole document.
+	ctx := context.Background()
+	for _, q := range []string{
+		`insert into bead_source (database, head, read_at, checked_at) values ('docver', 'devhead', now(), now())`,
+		`insert into bead (database, id, title, status, priority, issue_type, assignee, ready, updated_at, seen_head) values
+			('docver', 'dv-pay', 'Take payments', 'in_progress', 1, 'task', 'dan', false, now(), 'devhead'),
+			('docver', 'dv-ref', 'Refunds', 'open', 2, 'task', '', true, now(), 'devhead'),
+			('docver', 'dv-card', 'Card form', 'closed', 2, 'task', '', false, now(), 'devhead'),
+			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead')`,
+		`insert into bead_ref (database, bead_id, doc_set_id, ref, path, section, heading, item, docver_sha, role, drift)
+			select 'docver', b.id, d.id, 'docver:library/spec/design.md' || b.sec, 'spec/design.md', b.slug, b.heading, b.item, 'abc', b.role, b.drift
+			from doc_set d, (values ('dv-pay', '#checkout', 'checkout', 'Checkout', '', 'spec', 'current'),
+				('dv-ref', '#checkout', 'checkout', 'Checkout', '', 'spec', 'changed'),
+				('dv-card', '#checkout', 'checkout', 'Checkout', 'card form', 'source', 'current'),
+				('dv-doc', '', '', '', '', 'spec', 'current')) as b(id, sec, slug, heading, item, role, drift)
+			where d.slug = 'library'`,
+	} {
+		if _, err := e.s.DB.Exec(ctx, q); err != nil {
+			t.Fatalf("seed beads: %v", err)
+		}
+	}
 
 	info := map[string]string{
 		"api":   e.srv.URL + "/docver/api",

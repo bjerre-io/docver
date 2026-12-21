@@ -21,6 +21,7 @@ import (
 
 	"github.com/bjerre-io/docver/internal/assets"
 	"github.com/bjerre-io/docver/internal/auth"
+	"github.com/bjerre-io/docver/internal/beads"
 	"github.com/bjerre-io/docver/internal/forgejo"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -44,6 +45,8 @@ type Service struct {
 	Cfg Config
 	// Assets stores images (R2); nil when it isn't configured.
 	Assets assets.Store
+	// Beads reads beads from the Dolt server; nil when it isn't configured.
+	Beads *beads.Client
 
 	mu          sync.Mutex
 	hookSecret  []byte

@@ -225,6 +225,19 @@ func (t *Tools) SectionDiff(ctx context.Context, _ *mcp.CallToolRequest, a Secti
 	return result(d)
 }
 
+type BeadsForDocArgs struct {
+	Set  string `json:"set" jsonschema:"the doc set's slug"`
+	Path string `json:"path,omitempty" jsonschema:"a document's path; empty lists the beads of the whole set, with counts per document"`
+}
+
+func (t *Tools) BeadsForDoc(ctx context.Context, _ *mcp.CallToolRequest, a BeadsForDocArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadsFor(ctx, a.Set, a.Path)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
 type CompareArgs struct {
 	Set  string `json:"set" jsonschema:"the doc set's slug"`
 	Base string `json:"base" jsonschema:"older ref, e.g. review/7.1"`
@@ -644,6 +657,10 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "section_diff", Annotations: ro("How a section changed"),
 		Description: "One section of a document at two refs (following file and heading renames): both texts, the diff, and its list items matched by text " +
 			"(kept, edited, added, removed). Use it to see what changed under a bead since its docver_sha."}, t.SectionDiff)
+	mcp.AddTool(s, &mcp.Tool{Name: "beads_for_doc", Annotations: ro("Beads pointing at a document"),
+		Description: "The beads (bd issues) whose spec_id or metadata.docver_refs point into a document or set, read from the Dolt server every 15 s: status, ready, the section they point at now, " +
+			"their role (spec, source: planned from an item or comment, related) and drift since their docver_sha: current, behind (the document changed, not this section), moved, changed (the section or item did), " +
+			"orphaned (it's gone: a reference to a missing section). sources says how fresh the cache is; stale means Dolt couldn't be read and the beads are as of read_at."}, t.BeadsForDoc)
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),
