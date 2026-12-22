@@ -1,0 +1,7 @@
+# This repo's design docs and work tracking (docver: changes/project-onboarding.md).
+# Written by docver-init; the doc set's docver.yaml names this repo back.
+sets: [docver]
+beads:
+  database: docver
+  prefix: dv
+transcripts: on
