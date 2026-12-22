@@ -341,6 +341,10 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 			}
 		}
 	}
+	sl := s.setLinks(ctx, slug, head, tree)
+	if _, err := tx.Exec(ctx, `update doc_set set repos = $2, beads = $3 where id = $1`, setID, sl.repos(), sl.beadsJSON()); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `insert into doc_index (doc_set_id, commit_sha, at) values ($1, $2, now())
 		on conflict (doc_set_id) do update set commit_sha = excluded.commit_sha, at = now()`, setID, head); err != nil {
 		return err

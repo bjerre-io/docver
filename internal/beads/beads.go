@@ -103,8 +103,34 @@ func New(cfg Config) (*Client, error) {
 }
 
 func (c *Client) Databases() []string { return c.cfg.Databases }
-func (c *Client) addr() string        { return fmt.Sprintf("%s:%d", c.cfg.Host, c.cfg.Port) }
-func (c *Client) credFile() string    { return filepath.Join(c.cfg.Dir, "credentials") }
+
+// Existing is the databases on the server, without Dolt's and MySQL's own.
+func (c *Client) Existing(ctx context.Context) (map[string]bool, error) {
+	d, err := c.db("")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.QueryContext(ctx, `show databases`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	have := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		switch n {
+		case "information_schema", "mysql", "performance_schema", "sys":
+		default:
+			have[n] = true
+		}
+	}
+	return have, rows.Err()
+}
+func (c *Client) addr() string     { return fmt.Sprintf("%s:%d", c.cfg.Host, c.cfg.Port) }
+func (c *Client) credFile() string { return filepath.Join(c.cfg.Dir, "credentials") }
 
 func (c *Client) db(name string) (*sql.DB, error) {
 	c.mu.Lock()

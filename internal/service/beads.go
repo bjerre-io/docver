@@ -29,7 +29,7 @@ func (s *Service) PollBeads(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		for _, db := range s.Beads.Databases() {
+		for _, db := range s.beadDatabases(ctx) {
 			if _, err := s.SyncBeads(ctx, db, false); err != nil && ctx.Err() == nil {
 				s.Log.Warn("beads sync", "database", db, "err", err)
 			}

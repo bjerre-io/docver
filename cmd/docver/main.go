@@ -28,7 +28,8 @@
 //	R2_ENDPOINT         https://<account>.r2.cloudflarestorage.com (unset: no image uploads)
 //	R2_BUCKET           docver-assets
 //	R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY  a key limited to that bucket
-//	BEADS_DATABASES     docver,docver_web (the Dolt databases to read beads from; unset: no beads)
+//	BEADS_DATABASES     docver,docver_web (Dolt databases to read beads from, besides those the sets'
+//	                    docver.yaml name; beads are off when neither it nor BEADS_DOLT_HOST is set)
 //	BEADS_DOLT_HOST     db-1.fleet.internal, BEADS_DOLT_PORT 3307, BEADS_DOLT_USER docver
 //	BEADS_DOLT_PASSWORD_FILE  default $CREDENTIALS_DIRECTORY/dolt-password
 //	BEADS_DIR           /var/lib/docver/beads (bd workspaces), BD the bd binary
@@ -152,7 +153,7 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 	} else {
 		log.Info("R2_ENDPOINT isn't set: image uploads are off")
 	}
-	if dbs := os.Getenv("BEADS_DATABASES"); dbs != "" {
+	if dbs := os.Getenv("BEADS_DATABASES"); dbs != "" || os.Getenv("BEADS_DOLT_HOST") != "" {
 		bc, err := openBeads(dbs)
 		if err != nil {
 			db.Close()
@@ -160,7 +161,7 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 		}
 		s.Beads = bc
 	} else {
-		log.Info("BEADS_DATABASES isn't set: beads are off")
+		log.Info("neither BEADS_DATABASES nor BEADS_DOLT_HOST is set: beads are off")
 	}
 	return s, db.Close, nil
 }

@@ -36,6 +36,8 @@ const Instructions = "Design documents, versioned in doc sets (one per project o
 	"A set whose policy has editing \"reviewed\" takes no writes on main: start_branch (opens a draft change), " +
 	"write_docs on that branch, then submit_round when a version is ready for review; comment adds line comments. " +
 	"Never create a doc set without asking the user first. " +
+	"A code repo with a .docver.yaml is linked to a doc set (get_doc_set shows its repo and beads databases): " +
+	"its work is tracked in beads (bd); work a bead with the prompt bead_workflow, whose spec_id is a docver reference to resolve_ref and read_doc. " +
 	"Approving, accepting and stage tags are done by people in the web app, not here."
 
 func who(req *mcp.CallToolRequest) *auth.Who {

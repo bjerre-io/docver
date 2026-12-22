@@ -154,12 +154,26 @@ func TestBeads(t *testing.T) {
 	create("Elsewhere", "--spec-id", "docver:nosuchset/a.md")
 
 	// docver reads as its own user, from its own workspace.
-	bc, err := beads.New(beads.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: port, User: "docver", Password: "docverpw", Databases: []string{"shop_beads"}})
+	// No databases configured: docver reads those the sets' docver.yaml name.
+	bc, err := beads.New(beads.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: port, User: "docver", Password: "docverpw"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(bc.Close)
 	e.s.Beads = bc
+	if dbs := e.s.BeadDatabases(ctx); len(dbs) != 0 {
+		t.Fatalf("no set names a database yet: %v", dbs)
+	}
+	commit("Link", put("docver.yaml", "repo: ssh://git@example.com/shop.git\nbeads:\n  - database: shop_beads\n    prefix: sh\n  - database: ghost\n"))
+	var dbs string
+	eventually(t, "databases from docver.yaml", func() bool {
+		dbs = fmt.Sprint(e.s.BeadDatabases(ctx))
+		return dbs == "[shop_beads]" // ghost isn't on the server
+	}, &dbs)
+	if st := e.want(e.call("GET", "/sets/shop", dan, nil), 200).raw; !strings.Contains(st, `"repos":["ssh://git@example.com/shop.git"]`) ||
+		!strings.Contains(st, `{"database":"shop_beads","prefix":"sh"}`) {
+		t.Fatalf("the set shows its links: %s", st)
+	}
 	if read, err := e.s.SyncBeads(ctx, "shop_beads", false); err != nil || !read {
 		t.Fatalf("first sync: %v %v", read, err)
 	}

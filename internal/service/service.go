@@ -52,10 +52,13 @@ type Service struct {
 	hookSecret  []byte
 	writersTeam int64
 	verified    map[string]time.Time // username → when its Forgejo account was checked
+	// missingLogged: databases a docver.yaml names that the Dolt server doesn't have,
+	// logged once each (only the poller touches it).
+	missingLogged map[string]bool
 }
 
 func New(db *pgxpool.Pool, fj *forgejo.Client, log *slog.Logger, cfg Config) *Service {
-	return &Service{DB: db, FJ: fj, Log: log, Cfg: cfg, verified: map[string]time.Time{}}
+	return &Service{DB: db, FJ: fj, Log: log, Cfg: cfg, verified: map[string]time.Time{}, missingLogged: map[string]bool{}}
 }
 
 // Problem is an error the caller can act on, sent as application/problem+json
@@ -281,16 +284,19 @@ type Change struct {
 }
 
 type Set struct {
-	Slug        string            `json:"slug"`
-	Kind        string            `json:"kind"`
-	Title       string            `json:"title"`
-	Stage       string            `json:"stage"`
-	IDs         IDs               `json:"ids"`
-	Template    string            `json:"template,omitempty"`
-	Policy      json.RawMessage   `json:"policy,omitempty"`
-	CreatedBy   string            `json:"created_by,omitempty"`
-	CreatedAt   time.Time         `json:"created_at"`
-	RepoURL     string            `json:"repo_url"`
+	Slug      string          `json:"slug"`
+	Kind      string          `json:"kind"`
+	Title     string          `json:"title"`
+	Stage     string          `json:"stage"`
+	IDs       IDs             `json:"ids"`
+	Template  string          `json:"template,omitempty"`
+	Policy    json.RawMessage `json:"policy,omitempty"`
+	CreatedBy string          `json:"created_by,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	RepoURL   string          `json:"repo_url"`
+	// From the set's docver.yaml: the code repo it belongs to, and its beads.
+	Repos       []string          `json:"repos,omitempty"`
+	Beads       []BeadsLink       `json:"beads,omitempty"`
 	OpenChanges []Change          `json:"open_changes"`
 	LatestTags  map[string]string `json:"latest_tags,omitempty"`
 }
@@ -507,16 +513,21 @@ func insertIDs(ctx context.Context, tx pgx.Tx, setID int64, ids IDs) error {
 
 const setColumns = `s.id, s.slug, s.kind::text, s.title, s.stage::text, s.template, s.policy, s.created_by, s.created_at,
 	coalesce((select array_agg(value order by value) from external_id e where e.doc_set_id = s.id and e.kind = 'design'), '{}'),
-	coalesce((select array_agg(value order by value) from external_id e where e.doc_set_id = s.id and e.kind = 'devlog'), '{}')`
+	coalesce((select array_agg(value order by value) from external_id e where e.doc_set_id = s.id and e.kind = 'devlog'), '{}'),
+	s.repos, s.beads`
 
 func scanSet(row pgx.Row) (int64, *Set, error) {
 	var id int64
 	var st Set
 	var design, devlog []int32
-	if err := row.Scan(&id, &st.Slug, &st.Kind, &st.Title, &st.Stage, &st.Template, &st.Policy, &st.CreatedBy, &st.CreatedAt, &design, &devlog); err != nil {
+	var bl []byte
+	if err := row.Scan(&id, &st.Slug, &st.Kind, &st.Title, &st.Stage, &st.Template, &st.Policy, &st.CreatedBy, &st.CreatedAt, &design, &devlog, &st.Repos, &bl); err != nil {
 		return 0, nil, err
 	}
 	st.IDs = IDs{Design: ints(design), Devlog: ints(devlog)}
+	if len(bl) > 2 {
+		_ = json.Unmarshal(bl, &st.Beads)
+	}
 	return id, &st, nil
 }
 
@@ -629,8 +640,12 @@ func (s *Service) ListSets(ctx context.Context, f Filter) (*SetPage, error) {
 		var st Set
 		var design, devlog []int32
 		var open int
-		if err := rows.Scan(&id, &st.Slug, &st.Kind, &st.Title, &st.Stage, &st.Template, &st.Policy, &st.CreatedBy, &st.CreatedAt, &design, &devlog, &open); err != nil {
+		var bl []byte
+		if err := rows.Scan(&id, &st.Slug, &st.Kind, &st.Title, &st.Stage, &st.Template, &st.Policy, &st.CreatedBy, &st.CreatedAt, &design, &devlog, &st.Repos, &bl, &open); err != nil {
 			return nil, err
+		}
+		if len(bl) > 2 {
+			_ = json.Unmarshal(bl, &st.Beads)
 		}
 		if len(page.Sets) == f.Limit {
 			page.NextCursor = fmt.Sprint(lastID)
