@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 // startDolt runs `dolt sql-server` on a free loopback port with a database and two
 // accounts: dan (writes beads with bd) and docver (reads them). Needs dolt and bd on
 // PATH (nix shell .#beads nixpkgs#dolt); skipped otherwise.
-func startDolt(t *testing.T, database string) (port int, stop func()) {
+func startDolt(t *testing.T, database string, more ...string) (port int, stop func()) {
 	t.Helper()
 	for _, b := range []string{"dolt", "bd"} {
 		if _, err := exec.LookPath(b); err != nil {
@@ -70,13 +71,17 @@ func startDolt(t *testing.T, database string) (port int, stop func()) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	for _, q := range []string{
+	qs := []string{
 		"create database " + database,
 		"create user 'dan'@'%' identified by 'danpw'",
 		"create user 'docver'@'%' identified by 'docverpw'",
 		"grant all privileges on " + database + ".* to 'dan'@'%'",
 		"grant all privileges on " + database + ".* to 'docver'@'%'",
-	} {
+	}
+	for _, db := range more {
+		qs = append(qs, "create database "+db, "grant all privileges on "+db+".* to 'docver'@'%'")
+	}
+	for _, q := range qs {
 		if _, err := root.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -89,7 +94,7 @@ func startDolt(t *testing.T, database string) (port int, stop func()) {
 // nothing, drift follows document edits, a bead id finds its documents, and the
 // cache stays, marked stale, when Dolt is down.
 func TestBeads(t *testing.T) {
-	port, stopDolt := startDolt(t, "shop_beads")
+	port, stopDolt := startDolt(t, "shop_beads", "empty_beads")
 	e := setupEnv(t)
 	ctx := context.Background()
 	dan := e.token(audience, "dan@example.com", "docs-write")
@@ -150,8 +155,12 @@ func TestBeads(t *testing.T) {
 		"--metadata", meta(map[string]any{"docver_sha": sha1, "docver_item": "copy as reference"}))
 	related := create("Rename tracking", "--metadata", meta(map[string]any{"docver_refs": []string{"docver:shop/spec/caching.md#renames"}}))
 	keys := create("Key format", "--spec-id", "docver:shop/spec/caching.md#keys", "--metadata", meta(map[string]any{"docver_sha": sha1}))
-	create("Unrelated", "-t", "bug")
+	unrelated := create("Unrelated", "-t", "bug", "-l", "infra,later", "-d", strings.Repeat("long text ", 500))
 	create("Elsewhere", "--spec-id", "docver:nosuchset/a.md")
+	cleanup := create("Key cleanup", "--deps", "blocked-by:"+keys, "--spec-id", "docver:shop/spec/caching.md#keys", "--metadata", meta(map[string]any{"docver_sha": sha1}))
+	gone := create("Short-lived")
+	bd("comments", "add", keys, "first comment")
+	bd("comments", "add", keys, "second comment")
 
 	// docver reads as its own user, from its own workspace.
 	// No databases configured: docver reads those the sets' docver.yaml name.
@@ -180,6 +189,18 @@ func TestBeads(t *testing.T) {
 	if read, err := e.s.SyncBeads(ctx, "shop_beads", false); err != nil || read {
 		t.Fatalf("a sync with no change reads nothing: %v %v", read, err)
 	}
+	// A database bd hasn't initialized is left alone: docver never runs bd init on
+	// it, which would give it docver's placeholder prefix.
+	if read, err := e.s.SyncBeads(ctx, "empty_beads", false); err != nil || read {
+		t.Fatalf("an empty database: %v %v", read, err)
+	}
+	if ok, err := bc.Initialized(ctx, "empty_beads"); err != nil || ok {
+		t.Fatalf("docver initialized an empty database: %v %v", ok, err)
+	}
+	// Prefixes come from bd: docver's own workspace keeps the database's.
+	if p := e.want(e.call("GET", "/beads/prefixes", dan, nil), 200).raw; !strings.Contains(p, `{"database":"shop_beads","prefix":"sh"}`) {
+		t.Fatalf("prefixes: %s", p)
+	}
 
 	type bead struct {
 		ID, Title, Status, Section, Role, Drift, Parent string
@@ -199,18 +220,117 @@ func TestBeads(t *testing.T) {
 		for _, b := range d.Beads {
 			out[b.ID+" "+b.Role] = b
 		}
-		return out, d.Sources[0]
+		for _, src := range d.Sources {
+			if src["database"] == "shop_beads" {
+				return out, src
+			}
+		}
+		t.Fatalf("no source shop_beads: %v", d.Sources)
+		return nil, nil
 	}
 	bs, src := docBeads("spec/caching.md")
+	delete(bs, cleanup+" spec")
 	if len(bs) != 4 || bs[expiry+" spec"].Section != "expiry" || bs[expiry+" spec"].Drift != "current" || bs[expiry+" spec"].Parent != epic ||
 		!bs[expiry+" spec"].Ready || bs[copyRef+" source"].Section != "plan" || bs[related+" related"].Role != "related" || src["stale"] != false {
 		t.Fatalf("beads of the document: %+v %v", bs, src)
 	}
 	// The set-wide list counts per document.
 	set := e.want(e.call("GET", "/sets/shop/beads", dan, nil), 200).body
-	if c := set["docs"].(map[string]any)["spec/caching.md"].(map[string]any); c["total"] != float64(4) || c["drifted"] != float64(0) {
+	if c := set["docs"].(map[string]any)["spec/caching.md"].(map[string]any); c["total"] != float64(5) || c["drifted"] != float64(0) {
 		t.Fatalf("counts: %v", set["docs"])
 	}
+
+	// Every bead is cached: the unlinked ones (linked=no) with their labels; the
+	// epic, which points nowhere itself, is among them.
+	ids := func(q string) string {
+		t.Helper()
+		var d struct {
+			Beads []struct{ ID string } `json:"beads"`
+		}
+		if err := json.Unmarshal([]byte(e.want(e.call("GET", "/sets/shop/beads?"+q, dan, nil), 200).raw), &d); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		var out []string
+		for _, b := range d.Beads {
+			if !seen[b.ID] {
+				seen[b.ID] = true
+				out = append(out, b.ID)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, " ")
+	}
+	sorted := func(xs ...string) string { sort.Strings(xs); return strings.Join(xs, " ") }
+	if got := ids("linked=no&label=infra"); got != unrelated {
+		t.Fatalf("unlinked with a label: %q", got)
+	}
+	if got := ids("linked=no&type=epic"); got != epic {
+		t.Fatalf("the epic is cached: %q", got)
+	}
+	// Filters: under the epic; ready (cleanup waits for keys); text; drift.
+	if got, want := ids("epic="+epic), sorted(expiry, copyRef); got != want {
+		t.Fatalf("epic filter: %q, want %q", got, want)
+	}
+	if got, want := ids("linked=any&epic="+epic), sorted(epic, expiry, copyRef); got != want {
+		t.Fatalf("epic filter with the epic: %q, want %q", got, want)
+	}
+	if got := ids("ready=false"); got != cleanup {
+		t.Fatalf("not ready: %q", got)
+	}
+	if got := ids("q=KEY"); got != sorted(keys, cleanup) {
+		t.Fatalf("text: %q", got)
+	}
+	if got := ids("drift=needs"); got != "" {
+		t.Fatalf("nothing has drifted yet: %q", got)
+	}
+	e.want(e.call("GET", "/sets/shop/beads?drift=sideways", dan, nil), 400)
+	e.want(e.call("GET", "/sets/shop/beads?linked=maybe", dan, nil), 400)
+
+	// One bead in detail: edges both ways, references, and from bd show its whole
+	// text and comments, newest first.
+	type edge struct{ ID, Type, Title, Status string }
+	type detail struct {
+		ID, Description string
+		Labels          []string
+		Refs            []struct{ Set, Path, Section, Role, Drift string }
+		DependsOn       []edge `json:"depends_on"`
+		Dependents      []edge
+		Comments        []struct{ Text string }
+		Live            bool
+		Source          struct{ Prefix string }
+	}
+	getDetail := func(id string) detail {
+		t.Helper()
+		var d detail
+		if err := json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+id, dan, nil), 200).raw), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	kd := getDetail(keys)
+	if !kd.Live || len(kd.Refs) != 1 || kd.Refs[0].Section != "keys" || len(kd.Dependents) != 1 || kd.Dependents[0] != (edge{cleanup, "blocks", "Key cleanup", "open"}) ||
+		len(kd.Comments) != 2 || kd.Comments[0].Text != "second comment" || kd.Source.Prefix != "sh" {
+		t.Fatalf("detail of keys: %+v", kd)
+	}
+	if cd := getDetail(cleanup); len(cd.DependsOn) != 1 || cd.DependsOn[0].ID != keys || cd.DependsOn[0].Type != "blocks" {
+		t.Fatalf("detail of cleanup: %+v", cd)
+	}
+	ed := getDetail(expiry)
+	if len(ed.DependsOn) != 1 || ed.DependsOn[0] != (edge{epic, "parent-child", "Caching", "open"}) {
+		t.Fatalf("detail of expiry: %+v", ed)
+	}
+	if ud := getDetail(unrelated); len(ud.Description) != 5000 || fmt.Sprint(ud.Labels) != "[infra later]" || len(ud.Refs) != 0 {
+		t.Fatalf("detail of unrelated: %d %v %v", len(ud.Description), ud.Labels, ud.Refs)
+	}
+	e.want(e.call("GET", "/beads/shop_beads/sh-nope", dan, nil), 404)
+
+	// A bead deleted in Dolt is gone at the next poll, with its edges.
+	bd("delete", gone, "--force")
+	if read, err := e.s.SyncBeads(ctx, "shop_beads", false); err != nil || !read {
+		t.Fatalf("sync after a delete: %v %v", read, err)
+	}
+	e.want(e.call("GET", "/beads/shop_beads/"+gone, dan, nil), 404)
 
 	// The design moves on: Expiry's text changes, Renames is renamed (same text), the
 	// item "copy as reference" goes, Keys stays as it was. Drift follows at reindex.
@@ -218,7 +338,7 @@ func TestBeads(t *testing.T) {
 	v2 = strings.Replace(v2, "### Renames\n", "### File renames\n", 1)
 	v2 = strings.Replace(v2, "* [ ] copy as reference\n", "", 1)
 	commit("Move on", put("spec/caching.md", v2))
-	want := map[string]string{expiry + " spec": "changed", copyRef + " source": "orphaned", related + " related": "moved", keys + " spec": "behind"}
+	want := map[string]string{expiry + " spec": "changed", copyRef + " source": "orphaned", related + " related": "moved", keys + " spec": "behind", cleanup + " spec": "behind"}
 	var last string
 	eventually(t, "drift after the edit", func() bool {
 		bs, _ = docBeads("spec/caching.md")
@@ -255,7 +375,11 @@ func TestBeads(t *testing.T) {
 		t.Fatal("sync with Dolt down should fail")
 	}
 	bs, src = docBeads("spec/caching.md")
-	if len(bs) != 4 || src["stale"] != true || src["read_at"] == nil {
+	if len(bs) != 5 || src["stale"] != true || src["read_at"] == nil {
 		t.Fatalf("stale cache: %+v %v", bs, src)
+	}
+	// The detail view still has the cached bead, without bd show's part.
+	if kd := getDetail(keys); kd.Live || kd.ID != keys || len(kd.Dependents) != 1 {
+		t.Fatalf("detail with Dolt down: %+v", kd)
 	}
 }

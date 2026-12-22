@@ -3,12 +3,11 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bjerre-io/docver/internal/beads"
-	"github.com/jackc/pgx/v5"
 )
 
 // Beads (bd) that point into doc sets, cached from the fleet's Dolt server
@@ -57,6 +56,11 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 		return false, err
 	}
 	if err := s.Beads.Prepare(ctx, database); err != nil {
+		if errors.Is(err, beads.ErrNotInitialized) {
+			// Nothing to read until bd init; never initialized by docver.
+			_, err := s.DB.Exec(ctx, `update bead_source set checked_at = now(), error = '' where database = $1`, database)
+			return false, err
+		}
 		return fail(err)
 	}
 	head, err := s.Beads.Head(ctx, database)
@@ -75,37 +79,19 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 	if err != nil {
 		return fail(err)
 	}
-
-	// The beads docver shows: those with a docver reference, their parents (epics
-	// group them) and the beads discovered from them.
-	byID := map[string]beads.Issue{}
-	for _, i := range issues {
-		byID[i.ID] = i
-	}
-	keep := map[string]bool{}
-	for _, i := range issues {
-		if len(refsOf(i)) > 0 {
-			keep[i.ID] = true
-			for p := i.Parent; p != "" && !keep[p]; p = byID[p].Parent {
-				keep[p] = true
-			}
-		}
-	}
-	for _, i := range issues {
-		for _, d := range i.Dependencies {
-			if d.Type == "discovered-from" && keep[d.DependsOnID] {
-				keep[i.ID] = true
-			}
-		}
+	// The prefix only names ids in text: a failure to read it keeps the last one.
+	prefix, err := s.Beads.Prefix(ctx, database)
+	if err != nil {
+		s.Log.Warn("beads prefix", "database", database, "err", err)
 	}
 
+	// Every bead is cached (changes/bead-boards.md, 1. Data): the boards show the
+	// unlinked ones too.
 	var refs []pendingRef
 	for _, i := range issues {
-		if keep[i.ID] {
-			for _, r := range refsOf(i) {
-				r.database, r.bead = database, i.ID
-				refs = append(refs, r)
-			}
+		for _, r := range refsOf(i) {
+			r.database, r.bead = database, i.ID
+			refs = append(refs, r)
 		}
 	}
 	// References: resolved against the set now (renames and re-anchored headings
@@ -132,10 +118,15 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 	if _, err := tx.Exec(ctx, `delete from bead where database = $1`, database); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `delete from bead_dep where database = $1`, database); err != nil {
+		return false, err
+	}
+	have := map[string]bool{}
 	for _, i := range issues {
-		if !keep[i.ID] {
-			continue
-		}
+		have[i.ID] = true
+	}
+	edges := 0
+	for _, i := range issues {
 		updated := i.UpdatedAt
 		if updated.IsZero() {
 			updated = time.Now()
@@ -149,13 +140,41 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 		if typ == "" {
 			typ = "task"
 		}
-		if _, err := tx.Exec(ctx, `insert into bead (database, id, title, status, priority, issue_type, assignee, parent, spec_id, external_ref, ready, updated_at, seen_head)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-			database, i.ID, i.Title, i.Status, prio, typ, i.Assignee, i.Parent, i.SpecID, i.ExternalRef, ready[i.ID], updated, head); err != nil {
+		var created *time.Time
+		if !i.CreatedAt.IsZero() {
+			created = &i.CreatedAt
+		}
+		labels := i.Labels
+		if labels == nil {
+			labels = []string{}
+		}
+		if _, err := tx.Exec(ctx, `insert into bead (database, id, title, status, priority, issue_type, assignee, parent, spec_id, external_ref, ready, updated_at, seen_head,
+				description, acceptance, labels, estimate, created_at, closed_at, close_reason)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+			database, i.ID, i.Title, i.Status, prio, typ, i.Assignee, i.Parent, i.SpecID, i.ExternalRef, ready[i.ID], updated, head,
+			clip(i.Description, beadTextMax), clip(i.Acceptance, beadTextMax), labels, i.Estimate, created, i.ClosedAt, i.CloseReason); err != nil {
 			return false, err
 		}
+		for _, d := range i.Dependencies {
+			if d.DependsOnID == "" || d.Type == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `insert into bead_dep (database, from_id, to_id, type) values ($1, $2, $3, $4) on conflict do nothing`,
+				database, i.ID, d.DependsOnID, d.Type); err != nil {
+				return false, err
+			}
+			edges++
+		}
+		// bd gives the parent as a field too; keep it as an edge when the list didn't.
+		if i.Parent != "" && have[i.Parent] {
+			if _, err := tx.Exec(ctx, `insert into bead_dep (database, from_id, to_id, type) values ($1, $2, $3, 'parent-child') on conflict do nothing`,
+				database, i.ID, i.Parent); err != nil {
+				return false, err
+			}
+		}
 	}
-	if _, err := tx.Exec(ctx, `update bead_source set head = $2, read_at = now(), checked_at = now(), error = '' where database = $1`, database, head); err != nil {
+	if _, err := tx.Exec(ctx, `update bead_source set head = $2, read_at = now(), checked_at = now(), error = '',
+			prefix = case when $3 = '' then prefix else $3 end where database = $1`, database, head, prefix); err != nil {
 		return false, err
 	}
 	for _, r := range refs {
@@ -171,8 +190,23 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	s.Log.Info("beads read", "database", database, "head", head, "beads", len(keep), "refs", len(refs))
+	s.Log.Info("beads read", "database", database, "head", head, "beads", len(issues), "edges", edges, "refs", len(refs))
 	return true, nil
+}
+
+// beadTextMax is how much of a bead's description and acceptance is cached; the
+// detail view has the whole text from bd show.
+const beadTextMax = 4096
+
+// clip cuts s to at most n bytes, on a character boundary.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 type pendingRef struct {
@@ -340,154 +374,4 @@ func (s *Service) refreshDrift(ctx context.Context, setID int64) error {
 		}
 	}
 	return nil
-}
-
-// Bead is a cached bead with one of its references.
-type Bead struct {
-	Database    string    `json:"database"`
-	Set         string    `json:"set,omitempty"` // in BeadDocs
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Status      string    `json:"status"`
-	Priority    *int16    `json:"priority,omitempty"`
-	Type        string    `json:"issue_type"`
-	Assignee    string    `json:"assignee,omitempty"`
-	Parent      string    `json:"parent,omitempty"`
-	Ready       bool      `json:"ready"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	Ref         string    `json:"ref"`
-	Path        string    `json:"path"`
-	Section     string    `json:"section"` // the slug now; "" = the whole document
-	Heading     string    `json:"heading,omitempty"`
-	Item        string    `json:"item,omitempty"`
-	Base        string    `json:"docver_sha,omitempty"`
-	Role        string    `json:"role"`
-	Drift       string    `json:"drift"`
-	ExternalRef string    `json:"external_ref,omitempty"`
-}
-
-// BeadSource is how fresh a database's cache is.
-type BeadSource struct {
-	Database string     `json:"database"`
-	ReadAt   *time.Time `json:"read_at,omitempty"`
-	Stale    bool       `json:"stale"` // the last check failed: shown "as of read_at"
-	Error    string     `json:"error,omitempty"`
-}
-
-// DocBeads is the beads pointing into a document, or into a whole set.
-type DocBeads struct {
-	Set     string       `json:"set"`
-	Path    string       `json:"path,omitempty"`
-	Beads   []Bead       `json:"beads"`
-	Sources []BeadSource `json:"sources"`
-	// Counts per document (set-wide only): by status, and how many need a rebase.
-	Docs map[string]*BeadCounts `json:"docs,omitempty"`
-}
-
-type BeadCounts struct {
-	Total      int `json:"total"`
-	Closed     int `json:"closed"`
-	InProgress int `json:"in_progress"`
-	Drifted    int `json:"drifted"` // behind, changed, moved or orphaned
-}
-
-// BeadsFor lists the beads pointing into a document (path given) or a whole set.
-func (s *Service) BeadsFor(ctx context.Context, slug, p string) (*DocBeads, error) {
-	setID, err := s.setID(ctx, slug)
-	if err != nil {
-		return nil, err
-	}
-	if p != "" {
-		if np, err := s.renamedTo(ctx, setID, p); err == nil {
-			p = np
-		}
-	}
-	rows, err := s.DB.Query(ctx, `select b.database, b.id, b.title, b.status, b.priority, b.issue_type, b.assignee, b.parent,
-			b.ready, b.updated_at, r.ref, r.path, r.section, r.heading, r.item, r.docver_sha, r.role, r.drift, b.external_ref
-		from bead_ref r join bead b on b.database = r.database and b.id = r.bead_id
-		where r.doc_set_id = $1 and ($2 = '' or r.path = $2)
-		order by r.path, r.section, b.status = 'closed', b.priority nulls last, b.id`, setID, p)
-	if err != nil {
-		return nil, err
-	}
-	out := &DocBeads{Set: slug, Path: p, Beads: []Bead{}}
-	bs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Bead, error) {
-		var b Bead
-		err := row.Scan(&b.Database, &b.ID, &b.Title, &b.Status, &b.Priority, &b.Type, &b.Assignee, &b.Parent,
-			&b.Ready, &b.UpdatedAt, &b.Ref, &b.Path, &b.Section, &b.Heading, &b.Item, &b.Base, &b.Role, &b.Drift, &b.ExternalRef)
-		return b, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	out.Beads = append(out.Beads, bs...)
-	if p == "" {
-		out.Docs = map[string]*BeadCounts{}
-		seen := map[string]bool{}
-		for _, b := range bs {
-			k := b.Path + "\x00" + b.Database + "\x00" + b.ID
-			if seen[k] {
-				continue
-			}
-			seen[k] = true
-			c := out.Docs[b.Path]
-			if c == nil {
-				c = &BeadCounts{}
-				out.Docs[b.Path] = c
-			}
-			c.Total++
-			switch b.Status {
-			case "closed":
-				c.Closed++
-			case "in_progress":
-				c.InProgress++
-			}
-			if b.Drift != "current" && b.Status != "closed" {
-				c.Drifted++
-			}
-		}
-	}
-	srows, err := s.DB.Query(ctx, `select database, read_at, error from bead_source order by database`)
-	if err != nil {
-		return nil, err
-	}
-	out.Sources, err = pgx.CollectRows(srows, func(row pgx.CollectableRow) (BeadSource, error) {
-		var b BeadSource
-		err := row.Scan(&b.Database, &b.ReadAt, &b.Error)
-		b.Stale = b.Error != ""
-		return b, err
-	})
-	if out.Sources == nil {
-		out.Sources = []BeadSource{}
-	}
-	return out, err
-}
-
-// BeadDocs is where a bead points: for search by bead id.
-func (s *Service) BeadDocs(ctx context.Context, id string) ([]Bead, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, badRequest("a bead id is needed")
-	}
-	rows, err := s.DB.Query(ctx, `select b.database, b.id, b.title, b.status, b.issue_type, b.ready, b.updated_at,
-			r.ref, r.path, r.section, r.heading, r.role, r.drift, d.slug
-		from bead b join bead_ref r on r.database = b.database and r.bead_id = b.id
-		join doc_set d on d.id = r.doc_set_id
-		where lower(b.id) = lower($1) order by d.slug, r.path`, id)
-	if err != nil {
-		return nil, err
-	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Bead, error) {
-		var b Bead
-		err := row.Scan(&b.Database, &b.ID, &b.Title, &b.Status, &b.Type, &b.Ready, &b.UpdatedAt,
-			&b.Ref, &b.Path, &b.Section, &b.Heading, &b.Role, &b.Drift, &b.Set)
-		return b, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
-		return nil, notFound(fmt.Sprintf("no bead %q points into a doc set", id))
-	}
-	return out, nil
 }

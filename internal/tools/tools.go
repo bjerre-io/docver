@@ -228,12 +228,22 @@ func (t *Tools) SectionDiff(ctx context.Context, _ *mcp.CallToolRequest, a Secti
 }
 
 type BeadsForDocArgs struct {
-	Set  string `json:"set" jsonschema:"the doc set's slug"`
-	Path string `json:"path,omitempty" jsonschema:"a document's path; empty lists the beads of the whole set, with counts per document"`
+	Set      string   `json:"set" jsonschema:"the doc set's slug"`
+	Path     string   `json:"path,omitempty" jsonschema:"a document's path; empty lists the beads of the whole set, with counts per document"`
+	Status   []string `json:"status,omitempty" jsonschema:"only these statuses, as bd has them: open, in_progress, blocked, closed, ..."`
+	Type     []string `json:"type,omitempty" jsonschema:"only these issue types: task, bug, feature, epic, ..."`
+	Label    []string `json:"label,omitempty" jsonschema:"only beads with any of these labels"`
+	Assignee string   `json:"assignee,omitempty" jsonschema:"only this assignee; - for unassigned"`
+	Ready    *bool    `json:"ready,omitempty" jsonschema:"true: only beads in bd ready; false: only those not ready"`
+	Drift    []string `json:"drift,omitempty" jsonschema:"only these drifts: current, behind, changed, moved, orphaned; needs = any but current"`
+	Epic     string   `json:"epic,omitempty" jsonschema:"only this epic and the beads under it"`
+	Q        string   `json:"q,omitempty" jsonschema:"text in the bead's id or title"`
+	Linked   string   `json:"linked,omitempty" jsonschema:"yes (default): beads pointing into the set; no: beads of the set's databases pointing nowhere in docver (unplanned work); any: both"`
 }
 
 func (t *Tools) BeadsForDoc(ctx context.Context, _ *mcp.CallToolRequest, a BeadsForDocArgs) (*mcp.CallToolResult, any, error) {
-	d, err := t.S.BeadsFor(ctx, a.Set, a.Path)
+	d, err := t.S.SetBeads(ctx, a.Set, service.BeadFilter{Path: a.Path, Status: a.Status, Type: a.Type, Label: a.Label,
+		Assignee: a.Assignee, Ready: a.Ready, Drift: a.Drift, Epic: a.Epic, Q: a.Q, Linked: a.Linked})
 	if err != nil {
 		return t.toolError(err)
 	}
@@ -662,7 +672,8 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "beads_for_doc", Annotations: ro("Beads pointing at a document"),
 		Description: "The beads (bd issues) whose spec_id or metadata.docver_refs point into a document or set, read from the Dolt server every 15 s: status, ready, the section they point at now, " +
 			"their role (spec, source: planned from an item or comment, related) and drift since their docver_sha: current, behind (the document changed, not this section), moved, changed (the section or item did), " +
-			"orphaned (it's gone: a reference to a missing section). sources says how fresh the cache is; stale means Dolt couldn't be read and the beads are as of read_at."}, t.BeadsForDoc)
+			"orphaned (it's gone: a reference to a missing section). Filters: status, type, label, assignee, ready, drift, epic, q; linked=no lists the set's beads that point nowhere (unplanned work). " +
+			"sources says how fresh the cache is and each database's bead id prefix; stale means Dolt couldn't be read and the beads are as of read_at."}, t.BeadsForDoc)
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),

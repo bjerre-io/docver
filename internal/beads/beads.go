@@ -37,19 +37,46 @@ type Config struct {
 type Issue struct {
 	ID           string          `json:"id"`
 	Title        string          `json:"title"`
+	Description  string          `json:"description"`
+	Acceptance   string          `json:"acceptance_criteria"`
 	Status       string          `json:"status"`
 	Priority     *int            `json:"priority"`
 	IssueType    string          `json:"issue_type"`
 	Assignee     string          `json:"assignee"`
+	Labels       []string        `json:"labels"`
 	Parent       string          `json:"parent"`
 	SpecID       string          `json:"spec_id"`
 	ExternalRef  string          `json:"external_ref"`
+	Estimate     *int            `json:"estimated_minutes"`
+	CreatedAt    time.Time       `json:"created_at"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	ClosedAt     *time.Time      `json:"closed_at"`
+	CloseReason  string          `json:"close_reason"`
 	Metadata     json.RawMessage `json:"metadata"`
-	Dependencies []struct {
-		DependsOnID string `json:"depends_on_id"`
-		Type        string `json:"type"`
-	} `json:"dependencies"`
+	Dependencies []Dependency    `json:"dependencies"`
+}
+
+// Dependency is an edge as `bd list --json` gives it: the issue depends on
+// DependsOnID (blocks, parent-child, discovered-from, related, ...).
+type Dependency struct {
+	DependsOnID string `json:"depends_on_id"`
+	Type        string `json:"type"`
+}
+
+// Comment is a comment on a bead, as `bd show --include-comments` gives it.
+type Comment struct {
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Shown is what `bd show` adds to the cached bead: the long, often-changing text.
+type Shown struct {
+	Description string    `json:"description"`
+	Acceptance  string    `json:"acceptance_criteria"`
+	Notes       string    `json:"notes"`
+	Design      string    `json:"design"`
+	Comments    []Comment `json:"comments"`
 }
 
 // Meta is what docver reads from a bead's metadata.
@@ -76,7 +103,10 @@ type Client struct {
 	dbs map[string]*sql.DB
 }
 
-var dbName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var (
+	dbName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	beadID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
 
 func New(cfg Config) (*Client, error) {
 	if cfg.Bin == "" {
@@ -198,8 +228,22 @@ func (c *Client) run(ctx context.Context, dir string, extraEnv []string, args ..
 	return out.Bytes(), nil
 }
 
+// Initialized says whether bd has set the database up (its issues table exists).
+// docver never initializes a database itself: bd init on an empty one would give
+// it docver's placeholder prefix.
+func (c *Client) Initialized(ctx context.Context, database string) (bool, error) {
+	d, err := c.db("")
+	if err != nil {
+		return false, err
+	}
+	var n int
+	err = d.QueryRowContext(ctx, `select count(*) from information_schema.tables where table_schema = ? and table_name = 'issues'`, database).Scan(&n)
+	return n > 0, err
+}
+
 // workspace makes the database's workspace the first time: `bd init --server
-// --external` against the existing database, without hooks or agent files.
+// --external` against the existing, initialized database (whose prefix it keeps),
+// without hooks or agent files.
 func (c *Client) workspace(ctx context.Context, database string) (string, error) {
 	if !dbName.MatchString(database) {
 		return "", fmt.Errorf("beads database %q: letters, digits and _ only", database)
@@ -226,11 +270,68 @@ func (c *Client) workspace(ctx context.Context, database string) (string, error)
 	return dir, nil
 }
 
+// ErrNotInitialized: bd hasn't set the database up yet; it has no beads.
+var ErrNotInitialized = fmt.Errorf("beads: database not initialized by bd yet")
+
 // Prepare makes the database's workspace if it isn't there: bd init writes to the
-// database, so do it before reading the head.
+// database, so do it before reading the head. A database bd hasn't initialized
+// gives ErrNotInitialized and is left alone.
 func (c *Client) Prepare(ctx context.Context, database string) error {
-	_, err := c.workspace(ctx, database)
+	if !dbName.MatchString(database) {
+		return fmt.Errorf("beads database %q: letters, digits and _ only", database)
+	}
+	if _, err := os.Stat(filepath.Join(c.cfg.Dir, database, ".beads", "metadata.json")); err == nil {
+		return nil
+	}
+	ok, err := c.Initialized(ctx, database)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotInitialized
+	}
+	_, err = c.workspace(ctx, database)
 	return err
+}
+
+// Prefix is the database's issue prefix, from bd's config.
+func (c *Client) Prefix(ctx context.Context, database string) (string, error) {
+	dir, err := c.workspace(ctx, database)
+	if err != nil {
+		return "", err
+	}
+	out, err := c.run(ctx, dir, nil, "--readonly", "config", "get", "issue_prefix", "--json")
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(jsonPart(out), &v); err != nil {
+		return "", fmt.Errorf("bd config get: unexpected output: %w", err)
+	}
+	return v.Value, nil
+}
+
+// Show is a bead's notes, design and comments from `bd show`: not cached, since
+// they are long and change often.
+func (c *Client) Show(ctx context.Context, database, id string) (*Shown, error) {
+	if !beadID.MatchString(id) {
+		return nil, fmt.Errorf("bead id %q: letters, digits, '.', '_' and '-'", id)
+	}
+	dir, err := c.workspace(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.run(ctx, dir, nil, "--readonly", "show", id, "--json", "--include-comments")
+	if err != nil {
+		return nil, err
+	}
+	var is []Shown
+	if err := json.Unmarshal(jsonPart(out), &is); err != nil || len(is) == 0 {
+		return nil, fmt.Errorf("bd show: unexpected output: %v", err)
+	}
+	return &is[0], nil
 }
 
 // List is every bead in the database, open and closed.

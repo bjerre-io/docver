@@ -204,7 +204,28 @@ func (a *API) Handler() http.Handler {
 		writeJSON(w, r, 200, d)
 	})
 	m.HandleFunc("GET /v1/sets/{set}/beads", func(w http.ResponseWriter, r *http.Request) {
-		d, err := a.S.BeadsFor(r.Context(), r.PathValue("set"), r.URL.Query().Get("path"))
+		f, err := service.BeadFilterFromQuery(r.URL.Query())
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		d, err := a.S.SetBeads(r.Context(), r.PathValue("set"), f)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("GET /v1/beads/prefixes", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadPrefixes(r.Context())
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"prefixes": d})
+	})
+	m.HandleFunc("GET /v1/beads/{database}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadDetail(r.Context(), r.PathValue("database"), r.PathValue("id"))
 		if err != nil {
 			a.fail(w, r, err)
 			return
