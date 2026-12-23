@@ -229,6 +229,42 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, g)
 	})
+	// The bead gateway: bd for the caller (changes/beads-integration.md, From docver itself).
+	m.HandleFunc("GET /v1/sets/{set}/beads/ready", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadsReady(r.Context(), r.PathValue("set"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("GET /v1/beads/{database}/{id}/bd", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadShow(r.Context(), r.PathValue("database"), r.PathValue("id"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("POST /v1/beads/{database}", a.idempotent(handle(a, 201, func(r *http.Request, in service.BeadNew) (any, error) {
+		return a.S.BeadCreate(r.Context(), who(r), r.PathValue("database"), in)
+	})))
+	m.HandleFunc("PATCH /v1/beads/{database}/{id}", handle(a, 200, func(r *http.Request, in service.BeadChange) (any, error) {
+		return a.S.BeadUpdate(r.Context(), who(r), r.PathValue("database"), r.PathValue("id"), in)
+	}))
+	m.HandleFunc("POST /v1/beads/{database}/{id}/claim", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadClaim(r.Context(), who(r), r.PathValue("database"), r.PathValue("id"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
+	m.HandleFunc("POST /v1/beads/{database}/{id}/close", handle(a, 200, func(r *http.Request, in struct {
+		Reason string `json:"reason"`
+	}) (any, error) {
+		return a.S.BeadClose(r.Context(), who(r), r.PathValue("database"), r.PathValue("id"), in.Reason)
+	}))
 	m.HandleFunc("GET /v1/beads/prefixes", func(w http.ResponseWriter, r *http.Request) {
 		d, err := a.S.BeadPrefixes(r.Context())
 		if err != nil {

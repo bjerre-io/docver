@@ -259,6 +259,125 @@ func (t *Tools) BeadGraph(ctx context.Context, _ *mcp.CallToolRequest, a BeadsFo
 	return result(g)
 }
 
+// The bead gateway (changes/beads-integration.md, From docver itself): bd for
+// agents that can't reach the Dolt server. Output is bd's JSON.
+
+type BeadsReadyArgs struct {
+	Set string `json:"set" jsonschema:"the doc set's slug: its docver.yaml names the beads databases"`
+}
+
+func (t *Tools) BeadsReady(ctx context.Context, _ *mcp.CallToolRequest, a BeadsReadyArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadsReady(ctx, a.Set)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
+type BeadRefArgs struct {
+	Database string `json:"database" jsonschema:"the beads database (get_doc_set or beads_for_doc sources name it)"`
+	ID       string `json:"id" jsonschema:"the bead's id, e.g. dv-a1b"`
+}
+
+func (t *Tools) BeadShow(ctx context.Context, _ *mcp.CallToolRequest, a BeadRefArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadShow(ctx, a.Database, a.ID)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
+func (t *Tools) BeadClaim(ctx context.Context, req *mcp.CallToolRequest, a BeadRefArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadClaim(ctx, who(req), a.Database, a.ID)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
+type BeadCloseArgs struct {
+	Database string `json:"database" jsonschema:"the beads database"`
+	ID       string `json:"id" jsonschema:"the bead's id"`
+	Reason   string `json:"reason" jsonschema:"why it's closed: what was done, or why it's no longer needed"`
+}
+
+func (t *Tools) BeadClose(ctx context.Context, req *mcp.CallToolRequest, a BeadCloseArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadClose(ctx, who(req), a.Database, a.ID, a.Reason)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
+type BeadDepArg struct {
+	ID   string `json:"id" jsonschema:"the bead it depends on"`
+	Type string `json:"type,omitempty" jsonschema:"blocks (default), related, discovered-from, tracks, supersedes, relates-to, caused-by, validates"`
+}
+
+func depArgs(ds []BeadDepArg) []service.BeadDepArg {
+	out := make([]service.BeadDepArg, len(ds))
+	for i, d := range ds {
+		out[i] = service.BeadDepArg{ID: d.ID, Type: d.Type}
+	}
+	return out
+}
+
+type BeadCreateArgs struct {
+	Database    string       `json:"database" jsonschema:"the beads database"`
+	Title       string       `json:"title" jsonschema:"one line, from the item it implements"`
+	Description string       `json:"description,omitempty" jsonschema:"one or two lines and the web link; never copy spec text: the bead points, the document explains"`
+	Type        string       `json:"type,omitempty" jsonschema:"task (default), bug, feature, epic, chore, ..."`
+	Priority    *int         `json:"priority,omitempty" jsonschema:"0 (highest) to 4; default 2"`
+	Assignee    string       `json:"assignee,omitempty"`
+	Labels      []string     `json:"labels,omitempty"`
+	Parent      string       `json:"parent,omitempty" jsonschema:"the epic's id"`
+	Acceptance  string       `json:"acceptance,omitempty" jsonschema:"acceptance criteria"`
+	SpecID      string       `json:"spec_id,omitempty" jsonschema:"docver:<set>/<path>#<section>, unpinned; checked, and its commit recorded as docver_sha"`
+	DocverSHA   string       `json:"docver_sha,omitempty" jsonschema:"the base, if not the set's main now"`
+	Item        string       `json:"docver_item,omitempty" jsonschema:"the text of the item it was made from (up to 200 characters)"`
+	Comment     string       `json:"docver_comment,omitempty" jsonschema:"a comment thread it came from"`
+	Refs        []string     `json:"docver_refs,omitempty" jsonschema:"further docver references"`
+	Deps        []BeadDepArg `json:"deps,omitempty" jsonschema:"what it depends on"`
+}
+
+func (t *Tools) BeadCreate(ctx context.Context, req *mcp.CallToolRequest, a BeadCreateArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadCreate(ctx, who(req), a.Database, service.BeadNew{Title: a.Title, Description: a.Description, Type: a.Type,
+		Priority: a.Priority, Assignee: a.Assignee, Labels: a.Labels, Parent: a.Parent, Acceptance: a.Acceptance, SpecID: a.SpecID,
+		DocverSHA: a.DocverSHA, Item: a.Item, Comment: a.Comment, Refs: a.Refs, Deps: depArgs(a.Deps)})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
+type BeadUpdateArgs struct {
+	Database     string         `json:"database" jsonschema:"the beads database"`
+	ID           string         `json:"id" jsonschema:"the bead's id"`
+	Title        *string        `json:"title,omitempty"`
+	Description  *string        `json:"description,omitempty"`
+	Status       *string        `json:"status,omitempty" jsonschema:"open, in_progress, blocked or deferred; close with bead_close"`
+	Priority     *int           `json:"priority,omitempty" jsonschema:"0 (highest) to 4"`
+	Assignee     *string        `json:"assignee,omitempty" jsonschema:"empty unassigns"`
+	Acceptance   *string        `json:"acceptance,omitempty"`
+	Notes        string         `json:"append_notes,omitempty" jsonschema:"text appended to the notes"`
+	AddLabels    []string       `json:"add_labels,omitempty"`
+	RemoveLabels []string       `json:"remove_labels,omitempty"`
+	SpecID       *string        `json:"spec_id,omitempty" jsonschema:"a new docver reference"`
+	Metadata     map[string]any `json:"metadata,omitempty" jsonschema:"keys to set in the bead's metadata (e.g. docver_sha); null removes a key"`
+	AddDeps      []BeadDepArg   `json:"add_deps,omitempty" jsonschema:"new dependencies: the bead depends on these"`
+	RemoveDeps   []string       `json:"remove_deps,omitempty" jsonschema:"ids it no longer depends on"`
+}
+
+func (t *Tools) BeadUpdate(ctx context.Context, req *mcp.CallToolRequest, a BeadUpdateArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadUpdate(ctx, who(req), a.Database, a.ID, service.BeadChange{Title: a.Title, Description: a.Description, Status: a.Status,
+		Priority: a.Priority, Assignee: a.Assignee, Acceptance: a.Acceptance, Notes: a.Notes, AddLabels: a.AddLabels, RemoveLabels: a.RemoveLabels,
+		SpecID: a.SpecID, Metadata: a.Metadata, AddDeps: depArgs(a.AddDeps), RemoveDeps: a.RemoveDeps})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
 type CompareArgs struct {
 	Set  string `json:"set" jsonschema:"the doc set's slug"`
 	Base string `json:"base" jsonschema:"older ref, e.g. review/7.1"`
@@ -630,7 +749,10 @@ const BeadWorkflow = `You are working beads (bd) whose specs live in docver.
 4. Do the work. New work found on the way: ` + "`bd create <title> --deps discovered-from:<id> --spec-id docver:<set>/<path>#<section>`" + `.
    Don't copy spec text into beads: they point, the document explains.
 5. A question about the spec: comment_on_doc on that section, naming the bead. A spec that is plainly wrong in a set edited in place: fix it with write_docs and name the bead in the commit message.
-6. Done: ` + "`bd close <id> --reason <why>`" + `. If that was the last open bead of a change document, say so: the change can move to done (set_change_status) and its spec updates are due.`
+6. Done: ` + "`bd close <id> --reason <why>`" + `. If that was the last open bead of a change document, say so: the change can move to done (set_change_status) and its spec updates are due.
+
+Without bd (no access to the Dolt server, e.g. a cloud agent), do the same through docver: beads_ready(set) for 1, bead_claim, bead_show for 2,
+bead_create (deps [{id, type: discovered-from}], spec_id) for 4 and bead_close for 6. They run bd as you.`
 
 func (t *Tools) Register(s *mcp.Server) {
 	s.AddPrompt(&mcp.Prompt{Name: "bead_workflow", Title: "Work a bead against its docver spec",
@@ -687,6 +809,20 @@ func (t *Tools) Register(s *mcp.Server) {
 		Description: "The beads of a document or set as a dependency graph, with the same filters as beads_for_doc: nodes (one per bead, its references in refs) and edges " +
 			"(from depends on to; for blocks, to blocks from; also parent-child, discovered-from, related, ...). Beads outside the filter that a node is blocked by " +
 			"are included with outside: true. Use it to see what blocks what and the order work can go in."}, t.BeadGraph)
+	gw := " A thin gateway to bd for agents that can't reach the Dolt server (with bd, use bd itself); output is bd's JSON."
+	mcp.AddTool(s, &mcp.Tool{Name: "beads_ready", Annotations: ro("Ready beads"),
+		Description: "bd ready on each beads database of a doc set: open beads with nothing blocking them, by priority." + gw}, t.BeadsReady)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_show", Annotations: ro("Show a bead"),
+		Description: "bd show of one bead, with its comments: description, acceptance, notes, metadata (docver_sha, docver_item), spec_id." + gw}, t.BeadShow)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_claim", Annotations: w("Claim a bead"),
+		Description: "bd update --claim: the bead is assigned to you and in progress; refused if someone else holds it. Needs docs-write." + gw}, t.BeadClaim)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_create", Annotations: w("Create a bead"),
+		Description: "bd create, as you. spec_id (a docver reference) is checked and its commit recorded as metadata.docver_sha. Use for new work found on the way " +
+			"(deps [{id, type: discovered-from}]) or beads planned from a document after the user said yes. Never copy spec text into the bead. Needs docs-write." + gw}, t.BeadCreate)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_update", Annotations: w("Update a bead"),
+		Description: "bd update, as you: status, priority, assignee, title, notes, labels, spec_id, metadata keys; and dependencies added or removed (bd dep). Returns bd show. Needs docs-write." + gw}, t.BeadUpdate)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_close", Annotations: w("Close a bead"),
+		Description: "bd close with a reason, as you. Needs docs-write." + gw}, t.BeadClose)
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),

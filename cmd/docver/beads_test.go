@@ -427,3 +427,158 @@ func TestBeads(t *testing.T) {
 		t.Fatalf("detail with Dolt down: %+v", kd)
 	}
 }
+
+// TestBeadGateway covers bd run by docver for the caller: reads need docs, writes
+// docs-write; writes run as the Dolt user docver with --actor <username>; spec_id is
+// checked and docver_sha filled in; values can't become flags; the cache has a write
+// at once.
+func TestBeadGateway(t *testing.T) {
+	port, _ := startDolt(t, "shop_beads", "other_beads")
+	e := setupEnv(t)
+	ctx := context.Background()
+	dan := e.token(audience, "dan@example.com", "docs-write")
+	rita := e.token(audience, "rita@example.com", "docs")
+	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Shop", "slug": "shop"}), 201)
+	head := func() string {
+		t.Helper()
+		b, err := e.bot.Branch(ctx, "design", "shop", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.Commit.ID
+	}
+	put := func(p, c string) map[string]any { return map[string]any{"op": "put", "path": p, "content": c} }
+	e.want(e.call("POST", "/sets/shop/commits", dan, map[string]any{"branch": "main", "base_commit": head(), "message": "Caching",
+		"changes": []any{put("spec/caching.md", "# Caching\n\n## Expiry\nAn hour.\n\n## Keys\nPaths.\n"),
+			put("docver.yaml", "beads:\n  - database: shop_beads\n    prefix: sh\n")}}), 201)
+	sha := head()
+
+	// bd init by dan, as on the laptop; docver never initializes a database.
+	ws := t.TempDir()
+	cmd := exec.Command("bd", "init", "--server", "--external", "--server-host", "127.0.0.1", "--server-port", fmt.Sprint(port),
+		"--server-user", "dan", "--database", "shop_beads", "--prefix", "sh", "--quiet", "--skip-agents", "--skip-hooks")
+	cmd.Dir, cmd.Env = ws, append(os.Environ(), "HOME="+ws, "BEADS_DOLT_PASSWORD=danpw")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bd init: %v\n%s", err, out)
+	}
+	bc, err := beads.New(beads.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: port, User: "docver", Password: "docverpw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bc.Close)
+	e.s.Beads = bc
+	var dbs string
+	eventually(t, "databases from docver.yaml", func() bool {
+		dbs = fmt.Sprint(e.s.BeadDatabases(ctx))
+		return dbs == "[shop_beads]"
+	}, &dbs)
+
+	type shown struct {
+		ID string `json:"id"`
+	}
+	one := func(raw string) shown {
+		t.Helper()
+		var x shown
+		if err := json.Unmarshal([]byte(raw), &x); err != nil {
+			var xs []shown
+			if err := json.Unmarshal([]byte(raw), &xs); err != nil || len(xs) == 0 {
+				t.Fatalf("bd json: %v %s", err, raw)
+			}
+			x = xs[0]
+		}
+		return x
+	}
+	show := func(id string) map[string]any {
+		t.Helper()
+		var xs []map[string]any
+		if err := json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+id+"/bd", rita, nil), 200).raw), &xs); err != nil || len(xs) == 0 {
+			t.Fatalf("bd show %s: %v", id, err)
+		}
+		return xs[0]
+	}
+
+	// Writes need docs-write.
+	e.want(e.call("POST", "/beads/shop_beads", rita, map[string]any{"title": "Nope"}), 403)
+	e.want(e.call("POST", "/beads/other_beads", dan, map[string]any{"title": "Not a set's database"}), 404)
+	e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "Bad ref", "spec_id": "docver:shop/spec/caching.md#nowhere"}), 400)
+	e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "Bad type", "type": "--force"}), 400)
+
+	// Create: spec_id checked, docver_sha filled in from main, created as dan.
+	exp := one(e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "Expire entries", "priority": 1,
+		"spec_id": "docver:shop/spec/caching.md#expiry", "docver_item": "An hour."}), 201).raw)
+	if exp.ID == "" {
+		t.Fatalf("created: %+v", exp)
+	}
+	s := show(exp.ID)
+	if s["created_by"] != "dan" || s["spec_id"] != "docver:shop/spec/caching.md#expiry" || s["priority"] != float64(1) {
+		t.Fatalf("created bead: %v", s)
+	}
+	if m, _ := s["metadata"].(map[string]any); m["docver_sha"] != sha || m["docver_item"] != "An hour." {
+		t.Fatalf("metadata: %v", s["metadata"])
+	}
+	// Values are values: a title that looks like a flag stays the title.
+	odd := one(e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "--help", "description": "--force", "labels": []string{"--json"}}), 201).raw)
+	if s := show(odd.ID); s["title"] != "--help" || s["description"] != "--force" {
+		t.Fatalf("flag-like values: %v", s)
+	}
+	e.want(e.call("POST", "/beads/shop_beads/-x/claim", dan, nil), 400)
+	e.want(e.call("PATCH", "/beads/shop_beads/"+exp.ID, dan, map[string]any{"add_deps": []any{map[string]any{"id": "--force"}}}), 400)
+
+	// The cache has a write at once, without a poll.
+	e.want(e.call("GET", "/beads/shop_beads/"+exp.ID, rita, nil), 200)
+
+	// Ready, then claim as dan; rita can read but not claim.
+	ready := e.want(e.call("GET", "/sets/shop/beads/ready", rita, nil), 200).raw
+	if !strings.Contains(ready, exp.ID) {
+		t.Fatalf("ready: %s", ready)
+	}
+	e.want(e.call("POST", "/beads/shop_beads/"+exp.ID+"/claim", rita, nil), 403)
+	e.want(e.call("POST", "/beads/shop_beads/"+exp.ID+"/claim", dan, nil), 200)
+	if s := show(exp.ID); s["assignee"] != "dan" || s["status"] != "in_progress" {
+		t.Fatalf("claimed: %v", s)
+	}
+
+	// Update: priority, assignee, status, a metadata key merged, a dependency.
+	keys := one(e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "Key format", "spec_id": "docver:shop/spec/caching.md#keys"}), 201).raw)
+	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, rita, map[string]any{"priority": 0}), 403)
+	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{"status": "closed"}), 400)
+	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{}), 400)
+	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{"priority": 0, "assignee": "rita", "status": "blocked",
+		"metadata": map[string]any{"docver_item": "Paths."}, "add_deps": []any{map[string]any{"id": exp.ID}}}), 200)
+	s = show(keys.ID)
+	if m, _ := s["metadata"].(map[string]any); s["priority"] != float64(0) || s["assignee"] != "rita" || s["status"] != "blocked" ||
+		m["docver_sha"] != sha || m["docver_item"] != "Paths." {
+		t.Fatalf("updated: %v", s)
+	}
+	type edge struct{ ID, Type string }
+	deps := func(id string) []edge {
+		t.Helper()
+		var d struct {
+			DependsOn []edge `json:"depends_on"`
+		}
+		json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+id, rita, nil), 200).raw), &d)
+		return d.DependsOn
+	}
+	if d := deps(keys.ID); len(d) != 1 || d[0] != (edge{exp.ID, "blocks"}) {
+		t.Fatalf("the cache has the new edge: %v", d)
+	}
+	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{"remove_deps": []string{exp.ID}, "assignee": ""}), 200)
+	if d := deps(keys.ID); len(d) != 0 {
+		t.Fatalf("edge removed: %v", d)
+	}
+	if s := show(keys.ID); s["assignee"] != nil && s["assignee"] != "" {
+		t.Fatalf("unassigned: %v", s["assignee"])
+	}
+
+	// Close needs a reason; the cache shows it closed.
+	e.want(e.call("POST", "/beads/shop_beads/"+exp.ID+"/close", dan, map[string]any{"reason": ""}), 400)
+	e.want(e.call("POST", "/beads/shop_beads/"+exp.ID+"/close", rita, map[string]any{"reason": "done"}), 403)
+	e.want(e.call("POST", "/beads/shop_beads/"+exp.ID+"/close", dan, map[string]any{"reason": "done"}), 200)
+	var d struct{ Status string }
+	json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+exp.ID, rita, nil), 200).raw), &d)
+	if d.Status != "closed" {
+		t.Fatalf("closed in the cache: %+v", d)
+	}
+	// bd's refusal is a 409 with its message.
+	e.want(e.call("POST", "/beads/shop_beads/sh-nope/claim", dan, nil), 409)
+}
