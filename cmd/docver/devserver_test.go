@@ -40,6 +40,22 @@ func TestDevServer(t *testing.T) {
 
 	dan := e.token(audience, "dan@example.com", "docs", "docs-write", "docs-accept")
 	e.want(e.call("POST", "/sets", dan, map[string]any{"editing": "reviewed", "kind": "project", "title": "Demo project", "slug": "demo", "design": []int{142}}), 201)
+	// The demo set as the editor's tests expect it (docver-web e2e/editor.spec.ts):
+	// change 1 accepted (accepted/1, from the template), then a branch feature/caching
+	// with change 2 open on it. Eve writes, Dan reviews and accepts.
+	eve := e.token(audience, "eve@example.com", "docs", "docs-write")
+	{
+		const set = "/sets/demo"
+		c := e.want(e.call("GET", set+"/changes/1", dan, nil), 200)
+		f := e.want(e.call("GET", set+"/files/spec/overview.md?ref=feature/initial", eve, nil), 200)
+		r := e.want(e.call("POST", set+"/commits", eve, map[string]any{"branch": "feature/initial", "base_commit": c.body["head_sha"], "message": "Overview",
+			"changes": []map[string]any{{"op": "put", "path": "spec/overview.md", "content": f.body["content"].(string) + "\nThe demo project, for working on the web app.\n", "blob_sha": f.body["blob_sha"]}}}), 201)
+		head := r.body["commit"]
+		e.want(e.call("POST", set+"/changes/1/rounds", eve, map[string]any{"note": "First look"}), 201)
+		e.want(e.call("POST", set+"/changes/1/reviews", dan, map[string]any{"verdict": "approve", "head_sha": head}), 201)
+		e.want(e.call("POST", set+"/changes/1/accept", dan, map[string]any{"head_sha": head, "message": "First baseline"}), 200)
+		e.want(e.call("POST", set+"/branches", dan, map[string]any{"type": "feature", "slug": "caching", "title": "Caching"}), 201)
+	}
 	// A set edited in place (direct): main is the document.
 	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Library", "slug": "library"}), 201)
 
@@ -78,7 +94,7 @@ func TestDevServer(t *testing.T) {
 		"api":   e.srv.URL + "/docver/api",
 		"s3":    s3.URL,
 		"dan":   dan,
-		"eve":   e.token(audience, "eve@example.com", "docs", "docs-write"),
+		"eve":   eve,
 		"rita":  e.token(audience, "rita@example.com", "docs"),
 		"forge": e.fj.URL,
 	}
