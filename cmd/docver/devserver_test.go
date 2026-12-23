@@ -44,7 +44,8 @@ func TestDevServer(t *testing.T) {
 	e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Library", "slug": "library"}), 201)
 
 	// Beads pointing into the library set, as docver caches them from Dolt (the dev
-	// backend has no Dolt): spec/design.md's Checkout section and the whole document.
+	// backend has no Dolt): spec/design.md's Checkout section and the whole document,
+	// and one of the same database pointing nowhere (the set scope lists it).
 	ctx := context.Background()
 	for _, q := range []string{
 		`insert into bead_source (database, head, read_at, checked_at) values ('docver', 'devhead', now(), now())`,
@@ -52,7 +53,8 @@ func TestDevServer(t *testing.T) {
 			('docver', 'dv-pay', 'Take payments', 'in_progress', 1, 'task', 'dan', false, now(), 'devhead'),
 			('docver', 'dv-ref', 'Refunds', 'open', 2, 'task', '', true, now(), 'devhead'),
 			('docver', 'dv-card', 'Card form', 'closed', 2, 'task', '', false, now(), 'devhead'),
-			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead')`,
+			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead'),
+			('docver', 'dv-loose', 'Tidy the build', 'open', 3, 'chore', '', true, now(), 'devhead')`,
 		`insert into bead_ref (database, bead_id, doc_set_id, ref, path, section, heading, item, docver_sha, role, drift)
 			select 'docver', b.id, d.id, 'docver:library/spec/design.md' || b.sec, 'spec/design.md', b.slug, b.heading, b.item, 'abc', b.role, b.drift
 			from doc_set d, (values ('dv-pay', '#checkout', 'checkout', 'Checkout', '', 'spec', 'current'),
