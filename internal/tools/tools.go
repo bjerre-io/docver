@@ -287,6 +287,14 @@ func (t *Tools) BeadShow(ctx context.Context, _ *mcp.CallToolRequest, a BeadRefA
 	return result(d)
 }
 
+func (t *Tools) BeadHistory(ctx context.Context, _ *mcp.CallToolRequest, a BeadRefArgs) (*mcp.CallToolResult, any, error) {
+	d, err := t.S.BeadHistory(ctx, a.Database, a.ID)
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(d)
+}
+
 func (t *Tools) BeadClaim(ctx context.Context, req *mcp.CallToolRequest, a BeadRefArgs) (*mcp.CallToolResult, any, error) {
 	d, err := t.S.BeadClaim(ctx, who(req), a.Database, a.ID)
 	if err != nil {
@@ -814,6 +822,8 @@ func (t *Tools) Register(s *mcp.Server) {
 		Description: "bd ready on each beads database of a doc set: open beads with nothing blocking them, by priority." + gw}, t.BeadsReady)
 	mcp.AddTool(s, &mcp.Tool{Name: "bead_show", Annotations: ro("Show a bead"),
 		Description: "bd show of one bead, with its comments: description, acceptance, notes, metadata (docver_sha, docver_item), spec_id." + gw}, t.BeadShow)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_history", Annotations: ro("A bead's history"),
+		Description: "bd history --events of one bead: who created, claimed, changed and closed it, and when, newest first." + gw}, t.BeadHistory)
 	mcp.AddTool(s, &mcp.Tool{Name: "bead_claim", Annotations: w("Claim a bead"),
 		Description: "bd update --claim: the bead is assigned to you and in progress; refused if someone else holds it. Needs docs-write." + gw}, t.BeadClaim)
 	mcp.AddTool(s, &mcp.Tool{Name: "bead_create", Annotations: w("Create a bead"),

@@ -33,7 +33,7 @@ func checkArgs(args []string) error {
 }
 
 // boolFlag is the flags the gateway passes without a value.
-var boolFlag = map[string]bool{"--claim": true, "--json": true, "--force": true}
+var boolFlag = map[string]bool{"--claim": true, "--json": true, "--force": true, "--events": true}
 
 // Write runs a bd command that changes beads, in the database's workspace, as actor
 // (bd's --actor, which beads records in its audit trail). It returns bd's JSON.

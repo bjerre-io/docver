@@ -104,6 +104,23 @@ func (s *Service) BeadShow(ctx context.Context, database, id string) (json.RawMe
 	return b, nil
 }
 
+// BeadHistory is GET /v1/beads/{database}/{id}/history: bd's audit events for the
+// bead (created, claimed, status, priority, assignee, dependencies, closed), newest
+// first, as bd gives them; docver keeps no copy (changes/board-v2.md 4, Timeline).
+func (s *Service) BeadHistory(ctx context.Context, database, id string) (json.RawMessage, error) {
+	if err := s.gatewayDB(ctx, database); err != nil {
+		return nil, err
+	}
+	if err := checkBeadID(id); err != nil {
+		return nil, err
+	}
+	b, err := s.Beads.ReadJSON(ctx, database, "history", id, "--events")
+	if err != nil {
+		return nil, bdFailed(err)
+	}
+	return b, nil
+}
+
 // write runs bd as the caller after the checks every write shares.
 func (s *Service) beadWrite(ctx context.Context, who *auth.Who, database string, args ...string) (json.RawMessage, error) {
 	if err := s.gatewayDB(ctx, database); err != nil {

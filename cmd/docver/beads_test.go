@@ -571,6 +571,33 @@ func TestBeadGateway(t *testing.T) {
 	if d := deps(keys.ID); len(d) != 1 || d[0] != (edge{exp.ID, "blocks"}) {
 		t.Fatalf("the cache has the new edge: %v", d)
 	}
+	// Board v2 (changes/board-v2.md 5): open blockers and the open beads waiting.
+	type blocking struct {
+		BlockedBy []string `json:"blocked_by"`
+		Unblocks  int      `json:"unblocks"`
+	}
+	blk := func(id string) blocking {
+		t.Helper()
+		var b blocking
+		json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+id, rita, nil), 200).raw), &b)
+		return b
+	}
+	if b := blk(keys.ID); len(b.BlockedBy) != 1 || b.BlockedBy[0] != exp.ID || b.Unblocks != 0 {
+		t.Fatalf("keys waits for exp: %+v", b)
+	}
+	if b := blk(exp.ID); len(b.BlockedBy) != 0 || b.Unblocks != 1 {
+		t.Fatalf("exp unblocks keys: %+v", b)
+	}
+	var list struct {
+		Beads []struct {
+			ID        string   `json:"id"`
+			BlockedBy []string `json:"blocked_by"`
+		} `json:"beads"`
+	}
+	json.Unmarshal([]byte(e.want(e.call("GET", "/sets/shop/beads?q="+keys.ID, rita, nil), 200).raw), &list)
+	if len(list.Beads) == 0 || len(list.Beads[0].BlockedBy) != 1 {
+		t.Fatalf("set beads carry blocked_by: %+v", list)
+	}
 	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{"remove_deps": []string{exp.ID}, "assignee": ""}), 200)
 	if d := deps(keys.ID); len(d) != 0 {
 		t.Fatalf("edge removed: %v", d)
@@ -588,6 +615,20 @@ func TestBeadGateway(t *testing.T) {
 	if d.Status != "closed" {
 		t.Fatalf("closed in the cache: %+v", d)
 	}
+	// History: bd's events, readable with docs; the claim and the close by dan.
+	var hist []struct {
+		EventType string `json:"event_type"`
+		Actor     string `json:"actor"`
+	}
+	json.Unmarshal([]byte(e.want(e.call("GET", "/beads/shop_beads/"+exp.ID+"/history", rita, nil), 200).raw), &hist)
+	kinds := map[string]string{}
+	for _, h := range hist {
+		kinds[h.EventType] = h.Actor
+	}
+	if kinds["closed"] != "dan" || kinds["claimed"] != "dan" {
+		t.Fatalf("history: %+v", hist)
+	}
+	e.want(e.call("GET", "/beads/other_beads/"+exp.ID+"/history", rita, nil), 404)
 	// bd's refusal is a 409 with its message.
 	e.want(e.call("POST", "/beads/shop_beads/sh-nope/claim", dan, nil), 409)
 }

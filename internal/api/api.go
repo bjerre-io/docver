@@ -246,6 +246,14 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, d)
 	})
+	m.HandleFunc("GET /v1/beads/{database}/{id}/history", func(w http.ResponseWriter, r *http.Request) {
+		d, err := a.S.BeadHistory(r.Context(), r.PathValue("database"), r.PathValue("id"))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, d)
+	})
 	m.HandleFunc("POST /v1/beads/{database}", a.idempotent(handle(a, 201, func(r *http.Request, in service.BeadNew) (any, error) {
 		return a.S.BeadCreate(r.Context(), who(r), r.PathValue("database"), in)
 	})))

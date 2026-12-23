@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ type Bead struct {
 	Role        string     `json:"role"`  // spec, source, related; "" unlinked
 	Drift       string     `json:"drift"` // "" unlinked
 	ExternalRef string     `json:"external_ref,omitempty"`
+	// Open blockers and how many open beads wait for this one (changes/board-v2.md 5),
+	// from blocks edges in the cache, so cards needn't load the graph.
+	BlockedBy []string `json:"blocked_by,omitempty"`
+	Unblocks  int      `json:"unblocks,omitempty"`
 }
 
 // BeadSource is how fresh a database's cache is.
@@ -339,8 +344,60 @@ func (s *Service) SetBeads(ctx context.Context, slug string, f BeadFilter) (*Doc
 			}
 		}
 	}
+	if err := s.fillBlocking(ctx, dbs, out.Beads); err != nil {
+		return nil, err
+	}
 	out.Sources, err = s.beadSources(ctx)
 	return out, err
+}
+
+// fillBlocking sets BlockedBy (the open beads each one waits for, through blocks) and
+// Unblocks (the open beads waiting for it). A closed blocker no longer blocks, and a
+// closed dependent no longer waits; a blocker docver hasn't cached counts as open.
+func (s *Service) fillBlocking(ctx context.Context, dbs []string, bs []Bead) error {
+	if len(bs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, b := range bs {
+		if !seen[b.Database] {
+			seen[b.Database] = true
+			if !slices.Contains(dbs, b.Database) {
+				dbs = append(dbs, b.Database)
+			}
+		}
+	}
+	rows, err := s.DB.Query(ctx, `select e.database, e.from_id, e.to_id, coalesce(t.status, ''), coalesce(f.status, '')
+		from bead_dep e
+		left join bead t on t.database = e.database and t.id = e.to_id
+		left join bead f on f.database = e.database and f.id = e.from_id
+		where e.type = 'blocks' and e.database = any($1) order by e.to_id`, dbs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	blockedBy := map[[2]string][]string{}
+	unblocks := map[[2]string]int{}
+	for rows.Next() {
+		var db, from, to, toStatus, fromStatus string
+		if err := rows.Scan(&db, &from, &to, &toStatus, &fromStatus); err != nil {
+			return err
+		}
+		if toStatus != "closed" {
+			blockedBy[[2]string{db, from}] = append(blockedBy[[2]string{db, from}], to)
+		}
+		if fromStatus != "closed" && fromStatus != "" {
+			unblocks[[2]string{db, to}]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range bs {
+		k := [2]string{bs[i].Database, bs[i].ID}
+		bs[i].BlockedBy, bs[i].Unblocks = blockedBy[k], unblocks[k]
+	}
+	return nil
 }
 
 func (s *Service) beadSources(ctx context.Context) ([]BeadSource, error) {
@@ -491,6 +548,11 @@ func (s *Service) BeadDetail(ctx context.Context, database, id string) (*BeadDet
 		where e.database = $1 and e.to_id = $2 order by e.type, e.from_id`); err != nil {
 		return nil, err
 	}
+	one := []Bead{d.Bead}
+	if err := s.fillBlocking(ctx, []string{database}, one); err != nil {
+		return nil, err
+	}
+	d.BlockedBy, d.Unblocks = one[0].BlockedBy, one[0].Unblocks
 	src, err := s.beadSources(ctx)
 	if err != nil {
 		return nil, err
