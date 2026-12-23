@@ -190,6 +190,10 @@ func (s *Service) SyncBeads(ctx context.Context, database string, force bool) (b
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	if head != last {
+		// The sets showing this database (changes/live-updates.md, 1): their boards reload.
+		s.recordBeadsEvent(ctx, database, head)
+	}
 	s.Log.Info("beads read", "database", database, "head", head, "beads", len(issues), "edges", edges, "refs", len(refs))
 	return true, nil
 }

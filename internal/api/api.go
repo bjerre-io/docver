@@ -289,6 +289,25 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 200, d)
 	})
+	// The change signal (changes/live-updates.md, 2): what changed in the set since the
+	// cursor; without one, the cursor to start from.
+	m.HandleFunc("GET /v1/sets/{set}/events", func(w http.ResponseWriter, r *http.Request) {
+		after := int64(-1)
+		if v := r.URL.Query().Get("after"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				a.fail(w, r, &service.Problem{Status: 400, Title: "Bad request", Detail: "after: an event id (the cursor)"})
+				return
+			}
+			after = n
+		}
+		ev, err := a.S.Events(r.Context(), r.PathValue("set"), after)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, ev)
+	})
 	m.HandleFunc("GET /v1/sets/{set}/timeline", a.timeline)
 	m.HandleFunc("GET /v1/sets/{set}/branches", a.branches)
 	m.HandleFunc("GET /v1/sets/{set}/tree", a.tree)

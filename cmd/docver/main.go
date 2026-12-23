@@ -259,6 +259,7 @@ func serve(log *slog.Logger) error {
 	go s.ResyncEvery(ctx, 30*time.Minute)
 	go s.AutosaveEvery(ctx, time.Minute)
 	go s.PollBeads(ctx, 15*time.Second)
+	go s.HousekeepEvery(ctx, time.Hour)
 
 	issuer := env("ISSUER", "https://auth.bjerre.io/auth/v1/")
 	mux, err := newMux(ctx, log, s, config{

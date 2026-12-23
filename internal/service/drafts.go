@@ -241,6 +241,9 @@ func (s *Service) SaveDraft(ctx context.Context, who *auth.Who, slug, branch, p,
 	if err != nil {
 		return nil, err
 	}
+	// The editor's "others are editing" list (changes/live-updates.md, 1): a new draft
+	// at once, saves of it at most every draftEventGap.
+	s.recordDraftEvent(ctx, setID, branch, []string{p}, user, viaOf(who), ifMatch != "")
 	return d, nil
 }
 
@@ -264,6 +267,9 @@ func (s *Service) DiscardDraft(ctx context.Context, who *auth.Who, slug, branch,
 	tag, err := s.DB.Exec(ctx, `delete from draft where doc_set_id = $1 and branch = $2 and path = $3 and username = $4`, setID, branch, p, user)
 	if err == nil && tag.RowsAffected() == 0 {
 		return notFound(fmt.Sprintf("no draft of %s on %s", p, branch))
+	}
+	if err == nil {
+		s.recordDraftEvent(ctx, setID, branch, []string{p}, user, viaOf(who), false)
 	}
 	return err
 }
@@ -401,6 +407,15 @@ func (s *Service) commitDrafts(ctx context.Context, setID int64, slug, branch, u
 			return nil, nil, err
 		}
 	}
+	via := "web" // the editor's drafts, or their autosave
+	if trail != "" {
+		via = "mcp"
+	}
+	var done []string
+	for _, d := range drafts {
+		done = append(done, d.Path)
+	}
+	s.recordDraftEvent(ctx, setID, branch, done, user, via, false)
 	return out, nil, nil
 }
 

@@ -404,10 +404,19 @@ func TestBeads(t *testing.T) {
 	}
 	e.want(e.call("GET", "/beads/sh-nope", dan, nil), 404)
 
-	// A bead closed by dan shows at the next poll.
+	// A bead closed by dan shows at the next poll, and the set naming the database
+	// gets a beads event (changes/live-updates.md, 1).
+	cursor := e.want(e.call("GET", "/sets/shop/events", dan, nil), 200).body["cursor"].(float64)
 	bd("close", expiry, "--reason", "done")
 	if read, err := e.s.SyncBeads(ctx, "shop_beads", false); err != nil || !read {
 		t.Fatalf("sync after a close: %v %v", read, err)
+	}
+	var evs struct {
+		Events []struct{ Kind, Database, Head string }
+	}
+	json.Unmarshal([]byte(e.want(e.call("GET", fmt.Sprintf("/sets/shop/events?after=%d", int64(cursor)), dan, nil), 200).raw), &evs)
+	if n := len(evs.Events); n == 0 || evs.Events[n-1].Kind != "beads" || evs.Events[n-1].Database != "shop_beads" || evs.Events[n-1].Head == "" {
+		t.Fatalf("beads event: %+v", evs.Events)
 	}
 	if bs, _ = docBeads("spec/caching.md"); bs[expiry+" spec"].Status != "closed" {
 		t.Fatalf("closed: %+v", bs[expiry+" spec"])

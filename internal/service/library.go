@@ -352,6 +352,9 @@ func (s *Service) Reindex(ctx context.Context, setID int64, slug string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	if indexed != "" {
+		s.recordPush(ctx, setID, slug, "main", indexed, head, tree)
+	}
 	// Beads pointing into the set: their sections may have moved on.
 	if err := s.refreshDrift(ctx, setID); err != nil {
 		s.Log.Warn("bead drift", "set", slug, "err", err)

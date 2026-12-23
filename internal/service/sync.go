@@ -19,7 +19,12 @@ type hookPayload struct {
 	RefType string `json:"ref_type"`
 	SHA     string `json:"sha"`
 	Number  int64  `json:"number"`
-	PR      *struct {
+	// push: the heads before and after, and the commits with their files.
+	Before     string       `json:"before"`
+	After      string       `json:"after"`
+	Commits    []pushCommit `json:"commits"`
+	HeadCommit *pushCommit  `json:"head_commit"`
+	PR         *struct {
 		Number int64  `json:"number"`
 		Title  string `json:"title"`
 		State  string `json:"state"`
@@ -71,6 +76,8 @@ func (s *Service) Hook(ctx context.Context, event string, body []byte) error {
 	switch {
 	case event == "push" && (p.Ref == "refs/heads/main" || p.Ref == "main"):
 		return s.Reindex(ctx, id, p.Repo.Name)
+	case event == "push" && strings.HasPrefix(p.Ref, "refs/heads/"):
+		s.recordBranchPush(ctx, id, strings.TrimPrefix(p.Ref, "refs/heads/"), p)
 	case event == "create" && p.RefType == "tag":
 		return s.recordTag(ctx, id, tag, p.SHA, p.Sender.Login, "", false)
 	case event == "delete" && p.RefType == "tag" && lifecycleRe.MatchString(tag):
@@ -83,6 +90,41 @@ func (s *Service) Hook(ctx context.Context, event string, body []byte) error {
 		})
 	}
 	return nil
+}
+
+type pushCommit struct {
+	Message  string   `json:"message"`
+	Added    []string `json:"added"`
+	Removed  []string `json:"removed"`
+	Modified []string `json:"modified"`
+	Author   struct {
+		Username string `json:"username"`
+	} `json:"author"`
+}
+
+// recordBranchPush records a commit event for a push to a branch other than main
+// (changes/live-updates.md, 1): main's are recorded at reindex; a change branch has no
+// index, so the push's own file lists say what it touched. A deleted branch, or one
+// created without commits, records nothing.
+func (s *Service) recordBranchPush(ctx context.Context, setID int64, branch string, p hookPayload) {
+	if len(p.Commits) == 0 || strings.Trim(p.After, "0") == "" {
+		return
+	}
+	var paths []string
+	for _, c := range p.Commits {
+		paths = append(paths, c.Added...)
+		paths = append(paths, c.Removed...)
+		paths = append(paths, c.Modified...)
+	}
+	last := p.Commits[0]
+	if p.HeadCommit != nil {
+		last = *p.HeadCommit
+	}
+	author := last.Author.Username
+	if author == "" {
+		author = p.Sender.Login
+	}
+	s.recordCommit(ctx, setID, branch, p.After, paths, author, commitVia(last.Message), false)
 }
 
 type pullState struct {

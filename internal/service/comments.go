@@ -117,6 +117,7 @@ func (s *Service) startThread(ctx context.Context, slug, author string, guest bo
 	if err != nil {
 		return nil, err
 	}
+	s.recordCommentEvent(ctx, id, author, via)
 	return s.thread(ctx, id)
 }
 
@@ -146,13 +147,14 @@ func (s *Service) reply(ctx context.Context, threadID int64, author string, gues
 	if _, err := s.DB.Exec(ctx, `update comment set resolved_at = null, resolved_by = null where id = $1`, threadID); err != nil {
 		return nil, err
 	}
+	s.recordCommentEvent(ctx, threadID, author, via)
 	return s.thread(ctx, threadID)
 }
 
 // Resolve closes a thread (resolved = false reopens it). Writers resolve; the thread's
 // author may resolve their own.
 func (s *Service) Resolve(ctx context.Context, who *auth.Who, threadID int64, resolved bool) (*Thread, error) {
-	author, _, err := commenter(who)
+	author, via, err := commenter(who)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +173,7 @@ func (s *Service) Resolve(ctx context.Context, who *auth.Who, threadID int64, re
 	if err != nil {
 		return nil, err
 	}
+	s.recordCommentEvent(ctx, threadID, author, via)
 	return s.thread(ctx, threadID)
 }
 

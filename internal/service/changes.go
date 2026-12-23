@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -690,6 +691,13 @@ func (s *Service) commitAs(ctx context.Context, user, trail string, setID int64,
 		}
 	}
 	out := &CommitResult{Commit: c.SHA, Branch: in.Branch, URL: s.repoURL(slug) + "/commit/" + c.SHA}
+	// The set's change signal (changes/live-updates.md, 1): docver made this commit, so
+	// it names the person and the way in, before reindex or the webhook see it as a push.
+	via := "web"
+	if trail != "" {
+		via = "mcp"
+	}
+	s.recordCommit(ctx, setID, in.Branch, c.SHA, slices.Collect(maps.Keys(touched)), user, via, true)
 	if in.Branch == "main" {
 		// The push webhook does it too; doing it here makes the library current at once.
 		if err := s.Reindex(ctx, setID, slug); err != nil {
@@ -1084,6 +1092,8 @@ func (s *Service) Accept(ctx context.Context, who *auth.Who, slug string, number
 	}
 	s.Log.Info("accepted change", "set", slug, "change", number, "by", user, "merge", merge)
 	s.reindexSlug(ctx, slug)
+	// Reindex recorded the merge as seen in git (the bot merged); docver names who accepted.
+	s.recordCommit(ctx, c.setID, "main", merge, nil, user, viaOf(who), true)
 	return &Accepted{MergeCommit: merge, Tag: tag, AcceptedBy: user, Approvers: approvers, SelfAccepted: self,
 		Stage: stage, URL: s.repoURL(slug) + "/src/tag/" + tag}, nil
 }
