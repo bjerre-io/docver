@@ -48,13 +48,15 @@ func TestDevServer(t *testing.T) {
 	// and one of the same database pointing nowhere (the set scope lists it).
 	ctx := context.Background()
 	for _, q := range []string{
-		`insert into bead_source (database, head, read_at, checked_at) values ('docver', 'devhead', now(), now())`,
+		`insert into bead_source (database, head, read_at, checked_at, prefix) values ('docver', 'devhead', now(), now(), 'dv')`,
 		`insert into bead (database, id, title, status, priority, issue_type, assignee, ready, updated_at, seen_head) values
 			('docver', 'dv-pay', 'Take payments', 'in_progress', 1, 'task', 'dan', false, now(), 'devhead'),
 			('docver', 'dv-ref', 'Refunds', 'open', 2, 'task', '', true, now(), 'devhead'),
 			('docver', 'dv-card', 'Card form', 'closed', 2, 'task', '', false, now(), 'devhead'),
 			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead'),
 			('docver', 'dv-loose', 'Tidy the build', 'open', 3, 'chore', '', true, now(), 'devhead')`,
+		`insert into bead_dep (database, from_id, to_id, type) values ('docver', 'dv-ref', 'dv-pay', 'blocks')`,
+		`update bead set description = 'Refund a payment, whole or in part.', labels = '{payments}' where id = 'dv-ref'`,
 		`insert into bead_ref (database, bead_id, doc_set_id, ref, path, section, heading, item, docver_sha, role, drift)
 			select 'docver', b.id, d.id, 'docver:library/spec/design.md' || b.sec, 'spec/design.md', b.slug, b.heading, b.item, 'abc', b.role, b.drift
 			from doc_set d, (values ('dv-pay', '#checkout', 'checkout', 'Checkout', '', 'spec', 'current'),
