@@ -55,7 +55,7 @@ func TestDevServer(t *testing.T) {
 			('docver', 'dv-card', 'Card form', 'closed', 2, 'task', '', false, now(), 'devhead'),
 			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead'),
 			('docver', 'dv-loose', 'Tidy the build', 'open', 3, 'chore', '', true, now(), 'devhead')`,
-		`insert into bead_dep (database, from_id, to_id, type) values ('docver', 'dv-ref', 'dv-pay', 'blocks')`,
+		`insert into bead_dep (database, from_id, to_id, type) values ('docver', 'dv-ref', 'dv-pay', 'blocks'), ('docver', 'dv-pay', 'dv-loose', 'blocks')`,
 		`update bead set description = 'Refund a payment, whole or in part.', labels = '{payments}' where id = 'dv-ref'`,
 		`insert into bead_ref (database, bead_id, doc_set_id, ref, path, section, heading, item, docver_sha, role, drift)
 			select 'docver', b.id, d.id, 'docver:library/spec/design.md' || b.sec, 'spec/design.md', b.slug, b.heading, b.item, 'abc', b.role, b.drift

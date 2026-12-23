@@ -250,6 +250,15 @@ func (t *Tools) BeadsForDoc(ctx context.Context, _ *mcp.CallToolRequest, a Beads
 	return result(d)
 }
 
+func (t *Tools) BeadGraph(ctx context.Context, _ *mcp.CallToolRequest, a BeadsForDocArgs) (*mcp.CallToolResult, any, error) {
+	g, err := t.S.SetBeadGraph(ctx, a.Set, service.BeadFilter{Path: a.Path, Status: a.Status, Type: a.Type, Label: a.Label,
+		Assignee: a.Assignee, Ready: a.Ready, Drift: a.Drift, Epic: a.Epic, Q: a.Q, Linked: a.Linked})
+	if err != nil {
+		return t.toolError(err)
+	}
+	return result(g)
+}
+
 type CompareArgs struct {
 	Set  string `json:"set" jsonschema:"the doc set's slug"`
 	Base string `json:"base" jsonschema:"older ref, e.g. review/7.1"`
@@ -674,6 +683,10 @@ func (t *Tools) Register(s *mcp.Server) {
 			"their role (spec, source: planned from an item or comment, related) and drift since their docver_sha: current, behind (the document changed, not this section), moved, changed (the section or item did), " +
 			"orphaned (it's gone: a reference to a missing section). Filters: status, type, label, assignee, ready, drift, epic, q; linked=no lists the set's beads that point nowhere (unplanned work). " +
 			"sources says how fresh the cache is and each database's bead id prefix; stale means Dolt couldn't be read and the beads are as of read_at."}, t.BeadsForDoc)
+	mcp.AddTool(s, &mcp.Tool{Name: "bead_graph", Annotations: ro("Dependency graph of beads"),
+		Description: "The beads of a document or set as a dependency graph, with the same filters as beads_for_doc: nodes (one per bead, its references in refs) and edges " +
+			"(from depends on to; for blocks, to blocks from; also parent-child, discovered-from, related, ...). Beads outside the filter that a node is blocked by " +
+			"are included with outside: true. Use it to see what blocks what and the order work can go in."}, t.BeadGraph)
 	mcp.AddTool(s, &mcp.Tool{Name: "compare", Annotations: ro("Compare two refs"),
 		Description: "Unified diff between two refs of a doc set, e.g. review/7.1 and review/7.2, or final/1 and main."}, t.Compare)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_change", Annotations: ro("Get a change"),

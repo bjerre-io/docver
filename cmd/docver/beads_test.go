@@ -325,6 +325,50 @@ func TestBeads(t *testing.T) {
 	}
 	e.want(e.call("GET", "/beads/shop_beads/sh-nope", dan, nil), 404)
 
+	// The graph: one node per bead with its references, the edges between them, and
+	// what a node is blocked by when the filter leaves it out (outside).
+	type gnode struct {
+		ID      string
+		Outside bool
+		Refs    []struct{ Section string }
+	}
+	type graph struct {
+		Nodes []gnode
+		Edges []struct{ From, To, Type string }
+	}
+	getGraph := func(q string) graph {
+		t.Helper()
+		var g graph
+		if err := json.Unmarshal([]byte(e.want(e.call("GET", "/sets/shop/beads/graph?"+q, dan, nil), 200).raw), &g); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	g := getGraph("path=spec/caching.md")
+	gids := []string{}
+	for _, n := range g.Nodes {
+		if n.Outside || len(n.Refs) == 0 {
+			t.Fatalf("a node of the document: %+v", n)
+		}
+		gids = append(gids, n.ID)
+	}
+	sort.Strings(gids)
+	if got, want := strings.Join(gids, " "), sorted(expiry, copyRef, related, keys, cleanup); got != want {
+		t.Fatalf("graph nodes: %s, want %s", got, want)
+	}
+	if len(g.Edges) != 1 || g.Edges[0].From != cleanup || g.Edges[0].To != keys || g.Edges[0].Type != "blocks" {
+		t.Fatalf("graph edges (the parent epic isn't a node): %+v", g.Edges)
+	}
+	g = getGraph("path=spec/caching.md&q=cleanup")
+	if len(g.Nodes) != 2 || g.Nodes[0].ID != cleanup || g.Nodes[0].Outside || g.Nodes[1].ID != keys || !g.Nodes[1].Outside ||
+		len(g.Nodes[1].Refs) != 1 || g.Nodes[1].Refs[0].Section != "keys" || len(g.Edges) != 1 {
+		t.Fatalf("an outside blocker: %+v", g)
+	}
+	if g = getGraph("q=nothing-matches"); len(g.Nodes) != 0 || g.Edges == nil {
+		t.Fatalf("an empty graph: %+v", g)
+	}
+	e.want(e.call("GET", "/sets/shop/beads/graph?linked=maybe", dan, nil), 400)
+
 	// A bead deleted in Dolt is gone at the next poll, with its edges.
 	bd("delete", gone, "--force")
 	if read, err := e.s.SyncBeads(ctx, "shop_beads", false); err != nil || !read {
