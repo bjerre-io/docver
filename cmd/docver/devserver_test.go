@@ -54,7 +54,11 @@ func TestDevServer(t *testing.T) {
 			('docver', 'dv-ref', 'Refunds', 'open', 2, 'task', '', true, now(), 'devhead'),
 			('docver', 'dv-card', 'Card form', 'closed', 2, 'task', '', false, now(), 'devhead'),
 			('docver', 'dv-doc', 'Write the library design', 'closed', 2, 'task', '', false, now(), 'devhead'),
-			('docver', 'dv-loose', 'Tidy the build', 'open', 3, 'chore', '', true, now(), 'devhead')`,
+			('docver', 'dv-loose', 'Tidy the build', 'open', 3, 'chore', '', true, now(), 'devhead'),
+			('docver', 'dv-epic', 'Payments', 'open', 1, 'epic', '', false, now(), 'devhead')`,
+		`update bead set parent = 'dv-epic' where id in ('dv-pay', 'dv-ref', 'dv-card')`,
+		`insert into bead_dep (database, from_id, to_id, type) values ('docver', 'dv-pay', 'dv-epic', 'parent-child'),
+			('docver', 'dv-ref', 'dv-epic', 'parent-child'), ('docver', 'dv-card', 'dv-epic', 'parent-child')`,
 		`insert into bead_dep (database, from_id, to_id, type) values ('docver', 'dv-ref', 'dv-pay', 'blocks'), ('docver', 'dv-pay', 'dv-loose', 'blocks')`,
 		`update bead set description = 'Refund a payment, whole or in part.', labels = '{payments}' where id = 'dv-ref'`,
 		`insert into bead_ref (database, bead_id, doc_set_id, ref, path, section, heading, item, docver_sha, role, drift)
