@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
 	"github.com/bjerre-io/docver/internal/assets"
+	"github.com/bjerre-io/docver/internal/beads"
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 )
@@ -88,6 +91,57 @@ func TestDevServer(t *testing.T) {
 		if _, err := e.s.DB.Exec(ctx, q); err != nil {
 			t.Fatalf("seed beads: %v", err)
 		}
+	}
+
+	// Real beads for the bead gateway (docver-web's board writing tests), when dolt
+	// and bd are on PATH: the set "tracker", whose docver.yaml names the Dolt database
+	// tracker_beads, with three beads dan made with bd. The library set's beads above
+	// stay as seeded: their database isn't on this Dolt server.
+	_, errDolt := exec.LookPath("dolt")
+	_, errBd := exec.LookPath("bd")
+	if errDolt == nil && errBd == nil {
+		port, _ := startDolt(t, "tracker_beads")
+		e.want(e.call("POST", "/sets", dan, map[string]any{"kind": "project", "title": "Tracker", "slug": "tracker"}), 201)
+		mb, err := e.bot.Branch(ctx, "design", "tracker", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := mb.Commit.ID
+		e.want(e.call("POST", "/sets/tracker/commits", dan, map[string]any{"branch": "main", "base_commit": base, "message": "Plan and beads",
+			"changes": []map[string]any{
+				{"op": "put", "path": "spec/plan.md", "content": "---\ndoc_type: spec\ntitle: Plan\n---\n# Plan\n\n## Parser\nRead the input.\n\n## Release\nShip it.\n"},
+				{"op": "put", "path": "docver.yaml", "content": "beads:\n  - database: tracker_beads\n    prefix: tr\n"}}}), 201)
+		ws := t.TempDir()
+		bd := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("bd", args...)
+			cmd.Dir, cmd.Env = ws, append(os.Environ(), "HOME="+ws, "BEADS_DOLT_PASSWORD=danpw", "BEADS_ACTOR=dan")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("bd %v: %v\n%s", args, err, out)
+			}
+		}
+		bd("init", "--server", "--external", "--server-host", "127.0.0.1", "--server-port", fmt.Sprint(port),
+			"--server-user", "dan", "--database", "tracker_beads", "--prefix", "tr", "--quiet", "--skip-agents", "--skip-hooks")
+		bd("create", "--id", "tr-parse", "Parse the input", "--spec-id", "docver:tracker/spec/plan.md#parser")
+		bd("create", "--id", "tr-docs", "Write the docs", "-p", "3", "--spec-id", "docver:tracker/spec/plan.md")
+		bd("create", "--id", "tr-ship", "Ship it", "-p", "1", "--spec-id", "docver:tracker/spec/plan.md#release")
+		bd("dep", "add", "tr-ship", "tr-parse")
+		bc, err := beads.New(beads.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: port, User: "docver", Password: "docverpw"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(bc.Close)
+		e.s.Beads = bc
+		var dbs string
+		eventually(t, "tracker_beads from docver.yaml", func() bool {
+			dbs = fmt.Sprint(e.s.BeadDatabases(ctx))
+			return dbs == "[tracker_beads]"
+		}, &dbs)
+		if _, err := e.s.SyncBeads(ctx, "tracker_beads", true); err != nil {
+			t.Fatalf("sync tracker_beads: %v", err)
+		}
+	} else {
+		t.Log("no dolt or bd on PATH: the dev backend has no real beads (set tracker)")
 	}
 
 	info := map[string]string{
