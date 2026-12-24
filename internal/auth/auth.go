@@ -209,3 +209,13 @@ func (v *Verifier) JSONMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(WithWho(r.Context(), who)))
 	})
 }
+
+// WhoFor checks a Rauthy access token like JSONMiddleware does, for handlers that also
+// take other credentials (the sessions API takes personal tokens too).
+func (v *Verifier) WhoFor(token string) (*Who, error) {
+	c, err := v.Parse(token)
+	if err != nil {
+		return nil, err
+	}
+	return v.who(c), nil
+}

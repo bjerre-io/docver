@@ -45,6 +45,9 @@ type Service struct {
 	Cfg Config
 	// Assets stores images (R2); nil when it isn't configured.
 	Assets assets.Store
+	// Transcripts stores agent sessions' raw transcripts (R2, private); nil when it
+	// isn't configured: sessions are then kept as indexes only.
+	Transcripts assets.Blobs
 	// Beads reads beads from the Dolt server; nil when it isn't configured.
 	Beads *beads.Client
 

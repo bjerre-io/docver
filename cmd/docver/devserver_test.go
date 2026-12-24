@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -146,6 +149,37 @@ func TestDevServer(t *testing.T) {
 		}, &dbs)
 		if _, err := e.s.SyncBeads(ctx, "tracker_beads", true); err != nil {
 			t.Fatalf("sync tracker_beads: %v", err)
+		}
+		// An agent session that claimed tr-ship (agent runs, Phase 1), with a transcript.
+		if err := backend.CreateBucket("docver-transcripts"); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := assets.NewS3(s3.URL, "docver-transcripts", "key", "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.s.Transcripts = tr
+		t0 := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+		at := func(m int) string { return t0.Add(time.Duration(m) * time.Minute).Format(time.RFC3339) }
+		e.want(e.call("POST", "/sessions", dan, map[string]any{
+			"id": "dev-session-1", "agent": "claude-code", "repo": "tracker", "started_at": at(0), "ended_at": at(42), "turns": 3,
+			"messages": []any{
+				map[string]any{"at": at(5), "model": "claude-opus-5-5", "input": 200000, "output": 20000},
+				map[string]any{"at": at(30), "model": "claude-opus-5-5", "cache_read": 1000000, "output": 10000},
+			},
+			"beads":    []any{map[string]any{"bead_id": "tr-ship", "how": "claim", "from_at": at(1)}},
+			"mentions": []string{"tr-parse"},
+		}), 200)
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		zw.Write([]byte(`{"type":"user","timestamp":"` + at(1) + `","message":{"role":"user","content":"Ship tr-ship: tag and publish v1."}}` + "\n" +
+			`{"type":"assistant","timestamp":"` + at(2) + `","message":{"role":"assistant","content":[{"type":"text","text":"Tagging the release now."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git tag v1"}}]}}` + "\n" +
+			`{"type":"user","timestamp":"` + at(3) + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}}` + "\n"))
+		zw.Close()
+		req, _ := http.NewRequest("PUT", e.base+"/sessions/dev-session-1/transcript", &gz)
+		req.Header.Set("Authorization", "Bearer "+dan)
+		if r, err := http.DefaultClient.Do(req); err != nil || r.StatusCode != 204 {
+			t.Fatalf("dev transcript: %v %v", r, err)
 		}
 	} else {
 		t.Log("no dolt or bd on PATH: the dev backend has no real beads (set tracker)")

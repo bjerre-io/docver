@@ -218,6 +218,9 @@ func (s *Service) Housekeep(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := s.housekeepSessions(ctx); err != nil {
+		return 0, err
+	}
 	return tag.RowsAffected(), nil
 }
 

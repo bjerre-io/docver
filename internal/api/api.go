@@ -387,6 +387,33 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, r, 201, as)
 	})
+	// Personal tokens (for the plugin's SessionEnd hook), managed signed in.
+	m.HandleFunc("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
+		ts, err := a.S.Tokens(r.Context(), who(r))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, r, 200, map[string]any{"tokens": ts})
+	})
+	m.HandleFunc("POST /v1/tokens", handle(a, 201, func(r *http.Request, in struct {
+		Name string `json:"name"`
+	}) (any, error) {
+		return a.S.CreateToken(r.Context(), who(r), in.Name)
+	}))
+	m.HandleFunc("POST /v1/tokens/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err == nil {
+			err = a.S.RevokeToken(r.Context(), who(r), id)
+		} else {
+			err = &service.Problem{Status: 400, Title: "Bad request", Detail: "token id"}
+		}
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	m.HandleFunc("GET /v1/assets/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		as, err := a.S.GetAsset(r.Context(), r.PathValue("sha"))
 		if err != nil {

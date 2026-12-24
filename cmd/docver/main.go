@@ -28,6 +28,9 @@
 //	R2_ENDPOINT         https://<account>.r2.cloudflarestorage.com (unset: no image uploads)
 //	R2_BUCKET           docver-assets
 //	R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY  a key limited to that bucket
+//	R2_TRANSCRIPTS_BUCKET  docver-transcripts (agent sessions' transcripts; private, a
+//	                    one-year lifecycle rule; unset: sessions are kept as indexes only)
+//	R2_TRANSCRIPTS_ACCESS_KEY_ID, R2_TRANSCRIPTS_SECRET_ACCESS_KEY  default: R2_ACCESS_KEY_ID's
 //	BEADS_DATABASES     docver,docver_web (Dolt databases to read beads from, besides those the sets'
 //	                    docver.yaml name; beads are off when neither it nor BEADS_DOLT_HOST is set)
 //	BEADS_DOLT_HOST     db-1.fleet.internal, BEADS_DOLT_PORT 3307, BEADS_DOLT_USER docver
@@ -150,6 +153,17 @@ func open(ctx context.Context, log *slog.Logger) (*service.Service, func(), erro
 			return nil, nil, fmt.Errorf("R2: %w", err)
 		}
 		s.Assets = st
+		if b := os.Getenv("R2_TRANSCRIPTS_BUCKET"); b != "" {
+			tr, err := assets.NewS3(ep, b, env("R2_TRANSCRIPTS_ACCESS_KEY_ID", os.Getenv("R2_ACCESS_KEY_ID")),
+				env("R2_TRANSCRIPTS_SECRET_ACCESS_KEY", os.Getenv("R2_SECRET_ACCESS_KEY")))
+			if err != nil {
+				db.Close()
+				return nil, nil, fmt.Errorf("R2 transcripts: %w", err)
+			}
+			s.Transcripts = tr
+		} else {
+			log.Info("R2_TRANSCRIPTS_BUCKET isn't set: agent sessions are kept as indexes only")
+		}
 	} else {
 		log.Info("R2_ENDPOINT isn't set: image uploads are off")
 	}
@@ -384,5 +398,9 @@ func newMux(ctx context.Context, log *slog.Logger, s *service.Service, cfg confi
 	mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
 	// Share links work without signing in (api-auth lets this path through).
 	mux.Handle(p+"/v1/shared/", http.StripPrefix(p, a.SharedHandler()))
+	// Agent sessions take personal tokens too (api-auth lets this path through).
+	sh := http.StripPrefix(p, a.SessionsHandler(apiVerifier.WhoFor))
+	mux.Handle(p+"/v1/sessions", sh)
+	mux.Handle(p+"/v1/sessions/", sh)
 	return mux, nil
 }

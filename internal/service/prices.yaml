@@ -1,0 +1,26 @@
+# API-equivalent prices (changes/agent-runs.md, 5. Cost), USD per million tokens, from
+# https://platform.claude.com/docs/en/about-claude/pricing. A price holds from its
+# date until a later entry for the same model; add a new entry when a price changes,
+# never edit an old one, so past sessions keep the price of their day. A model id
+# matches its entry with or without a date suffix (claude-haiku-4-5-20251001).
+# cache_write_5m and cache_write_1h are the two prompt-cache writes; fast_* are fast
+# mode's input and output; long_* apply to a request whose prompt (input + cache) is
+# over long_over tokens.
+- {model: claude-fable-5-2,  from: 2026-01-01, input: 8,  output: 40, cache_write_5m: 10,    cache_write_1h: 16, cache_read: 0.20, fast_input: 16, fast_output: 80}
+- {model: claude-fable-5-1,  from: 2026-01-01, input: 10, output: 50, cache_write_5m: 12.50, cache_write_1h: 20, cache_read: 0.25}
+- {model: claude-fable-5,    from: 2026-01-01, input: 10, output: 50, cache_write_5m: 12.50, cache_write_1h: 20, cache_read: 1}
+- {model: claude-opus-5-6,   from: 2026-01-01, input: 4,  output: 20, cache_write_5m: 5,     cache_write_1h: 8,  cache_read: 0.20, fast_input: 8,  fast_output: 40}
+- {model: claude-opus-5-5,   from: 2026-01-01, input: 4,  output: 20, cache_write_5m: 5,     cache_write_1h: 8,  cache_read: 0.20, fast_input: 8,  fast_output: 40}
+- {model: claude-opus-5,     from: 2026-01-01, input: 5,  output: 25, cache_write_5m: 6.25,  cache_write_1h: 10, cache_read: 0.50, fast_input: 10, fast_output: 50}
+- {model: claude-opus-4-8,   from: 2025-01-01, input: 5,  output: 25, cache_write_5m: 6.25,  cache_write_1h: 10, cache_read: 0.50}
+- {model: claude-opus-4-7,   from: 2025-01-01, input: 5,  output: 25, cache_write_5m: 6.25,  cache_write_1h: 10, cache_read: 0.50}
+- {model: claude-opus-4-6,   from: 2025-01-01, input: 5,  output: 25, cache_write_5m: 6.25,  cache_write_1h: 10, cache_read: 0.50}
+- {model: claude-opus-4-5,   from: 2025-01-01, input: 5,  output: 25, cache_write_5m: 6.25,  cache_write_1h: 10, cache_read: 0.50}
+- {model: claude-sonnet-5-6, from: 2026-01-01, input: 2,  output: 10, cache_write_5m: 2.50,  cache_write_1h: 4,  cache_read: 0.10}
+- {model: claude-sonnet-5-5, from: 2026-01-01, input: 2,  output: 10, cache_write_5m: 2.50,  cache_write_1h: 4,  cache_read: 0.10}
+- {model: claude-sonnet-5,   from: 2026-01-01, input: 2,  output: 10, cache_write_5m: 2.50,  cache_write_1h: 4,  cache_read: 0.20}
+- {model: claude-sonnet-4-6, from: 2025-01-01, input: 3,  output: 15, cache_write_5m: 3.75,  cache_write_1h: 6,  cache_read: 0.30}
+- {model: claude-sonnet-4-5, from: 2025-01-01, input: 3,  output: 15, cache_write_5m: 3.75,  cache_write_1h: 6,  cache_read: 0.30}
+- {model: claude-haiku-5-5,  from: 2026-01-01, input: 0.10, output: 0.50, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01,
+   long_over: 100000, long_input: 0.50, long_output: 2.50, long_cache_write_5m: 0.625, long_cache_write_1h: 1, long_cache_read: 0.05}
+- {model: claude-haiku-4-5,  from: 2025-01-01, input: 1,  output: 5,  cache_write_5m: 1.25,  cache_write_1h: 2,  cache_read: 0.10}
