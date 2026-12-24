@@ -107,10 +107,12 @@ func TestDevServer(t *testing.T) {
 			t.Fatal(err)
 		}
 		base := mb.Commit.ID
-		e.want(e.call("POST", "/sets/tracker/commits", dan, map[string]any{"branch": "main", "base_commit": base, "message": "Plan and beads",
+		planned := e.want(e.call("POST", "/sets/tracker/commits", dan, map[string]any{"branch": "main", "base_commit": base, "message": "Plan and beads",
 			"changes": []map[string]any{
 				{"op": "put", "path": "spec/plan.md", "content": "---\ndoc_type: spec\ntitle: Plan\n---\n# Plan\n\n## Parser\nRead the input.\n\n## Release\nShip it.\n"},
 				{"op": "put", "path": "docver.yaml", "content": "beads:\n  - database: tracker_beads\n    prefix: tr\n"}}}), 201)
+		var pc struct{ Commit string }
+		json.Unmarshal([]byte(planned.raw), &pc)
 		ws := t.TempDir()
 		bd := func(args ...string) {
 			t.Helper()
@@ -124,7 +126,12 @@ func TestDevServer(t *testing.T) {
 			"--server-user", "dan", "--database", "tracker_beads", "--prefix", "tr", "--quiet", "--skip-agents", "--skip-hooks")
 		bd("create", "--id", "tr-parse", "Parse the input", "--spec-id", "docver:tracker/spec/plan.md#parser")
 		bd("create", "--id", "tr-docs", "Write the docs", "-p", "3", "--spec-id", "docver:tracker/spec/plan.md")
-		bd("create", "--id", "tr-ship", "Ship it", "-p", "1", "--spec-id", "docver:tracker/spec/plan.md#release")
+		// tr-ship explains itself on the board (board v2, 4): a description in Markdown
+		// (with a tag that must stay text), acceptance as a list, labels, and its base.
+		bd("create", "--id", "tr-ship", "Ship it", "-p", "1", "--spec-id", "docver:tracker/spec/plan.md#release",
+			"-d", "Tag and publish **v1**, then announce it. <b>not bold</b>\n\nMore detail.",
+			"--acceptance", "- The tag is pushed\n- The release notes are out", "-l", "area:release,docs,ui,later",
+			"--metadata", `{"docver_sha":"`+pc.Commit+`"}`)
 		bd("dep", "add", "tr-ship", "tr-parse")
 		bc, err := beads.New(beads.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: port, User: "docver", Password: "docverpw"})
 		if err != nil {
