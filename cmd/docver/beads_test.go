@@ -598,6 +598,16 @@ func TestBeadGateway(t *testing.T) {
 	if len(list.Beads) == 0 || len(list.Beads[0].BlockedBy) != 1 {
 		t.Fatalf("set beads carry blocked_by: %+v", list)
 	}
+	// Cards get the description's first line (board v2, 4).
+	sum := one(e.want(e.call("POST", "/beads/shop_beads", dan, map[string]any{"title": "Summaries", "spec_id": "docver:shop/spec/caching.md#keys",
+		"description": "\n## Why the cache keys change\nMore text.\nAnd more."}), 201).raw)
+	var sl struct {
+		Beads []struct{ Summary string } `json:"beads"`
+	}
+	json.Unmarshal([]byte(e.want(e.call("GET", "/sets/shop/beads?q="+sum.ID, rita, nil), 200).raw), &sl)
+	if len(sl.Beads) == 0 || sl.Beads[0].Summary != "Why the cache keys change" {
+		t.Fatalf("summary: %+v", sl)
+	}
 	e.want(e.call("PATCH", "/beads/shop_beads/"+keys.ID, dan, map[string]any{"remove_deps": []string{exp.ID}, "assignee": ""}), 200)
 	if d := deps(keys.ID); len(d) != 0 {
 		t.Fatalf("edge removed: %v", d)

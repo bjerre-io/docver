@@ -43,6 +43,8 @@ type Bead struct {
 	Role        string     `json:"role"`  // spec, source, related; "" unlinked
 	Drift       string     `json:"drift"` // "" unlinked
 	ExternalRef string     `json:"external_ref,omitempty"`
+	// The description's first line, for cards (changes/board-v2.md 4).
+	Summary string `json:"summary,omitempty"`
 	// Open blockers and how many open beads wait for this one (changes/board-v2.md 5),
 	// from blocks edges in the cache, so cards needn't load the graph.
 	BlockedBy []string `json:"blocked_by,omitempty"`
@@ -207,11 +209,12 @@ func (f BeadFilter) match(b Bead, underEpic func(db, id string) bool) bool {
 }
 
 const beadColumns = `b.database, b.id, b.title, b.status, b.priority, b.issue_type, b.assignee, b.labels, b.parent,
-	b.ready, b.created_at, b.updated_at, b.closed_at, b.close_reason, b.estimate, b.external_ref`
+	b.ready, b.created_at, b.updated_at, b.closed_at, b.close_reason, b.estimate, b.external_ref,
+	left(btrim(split_part(btrim(b.description, E' \n\r\t'), E'\n', 1), E' \r\t#*'), 200)`
 
 func scanBead(row pgx.CollectableRow, b *Bead, more ...any) error {
 	return row.Scan(append([]any{&b.Database, &b.ID, &b.Title, &b.Status, &b.Priority, &b.Type, &b.Assignee, &b.Labels, &b.Parent,
-		&b.Ready, &b.CreatedAt, &b.UpdatedAt, &b.ClosedAt, &b.CloseReason, &b.Estimate, &b.ExternalRef}, more...)...)
+		&b.Ready, &b.CreatedAt, &b.UpdatedAt, &b.ClosedAt, &b.CloseReason, &b.Estimate, &b.ExternalRef, &b.Summary}, more...)...)
 }
 
 // setBeadDatabases is the databases a set's beads come from: those its docver.yaml
